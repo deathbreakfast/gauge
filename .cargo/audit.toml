@@ -28,4 +28,7 @@ ignore = [
     "RUSTSEC-2026-0542", # humantime, via surrealdb (dev-dependency)
     "RUSTSEC-2026-0543", # chrono
     "RUSTSEC-2026-0555", # chrono-tz
+    # curve25519-dalek 4.1.3 AVX-512 backend (nightly only), via jsonwebtoken -> ed25519-dalek;
+    # no fixed 4.x release; temporary, tracked as security:RUSTSEC-2026-0620.
+    "RUSTSEC-2026-0620",
 ]
