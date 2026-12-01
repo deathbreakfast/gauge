@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use std::sync::Once;
 
-use uf_notifications_core::{register_notification_audience, send_notification, SendNotification};
+use uf_notifications_core::{
+    inventory, register_notification_audience, send_notification, Channels, NotificationKind,
+    SendNotification,
+};
 use valence::{Model, Mutation, MutationKind, RecordId, SideEffect};
 
 use crate::generated::{
@@ -11,7 +14,51 @@ use crate::generated::{
 use lepton_identity::service_users::ServiceUserId;
 
 /// Notification kind for "you were added to / removed from" messages.
-pub const ACCESS_CHANGE_KIND: &str = "gauge_access_change";
+pub const ACCESS_CHANGE_KIND: &str = "gauge.access_changed";
+
+/// Notification `kind` sent to the owners of a permission or group when
+/// someone asks for access to it.
+pub const KIND_REQUEST_TO_APPROVE: &str = "gauge.request_to_approve";
+
+/// Notification `kind` sent to the requester when their request is approved
+/// or denied.
+pub const KIND_REQUEST_ANSWERED: &str = "gauge.request_answered";
+
+inventory::submit! {
+    NotificationKind {
+        id: ACCESS_CHANGE_KIND,
+        app: "gauge",
+        label: "Your access changed",
+        description: "Someone adds you to or removes you from a group or a permission's allow list.",
+        defaults: Channels { in_app: true, email: false, text: false },
+        asks_action: false,
+        urgent: false,
+    }
+}
+
+inventory::submit! {
+    NotificationKind {
+        id: KIND_REQUEST_TO_APPROVE,
+        app: "gauge",
+        label: "Access request to approve",
+        description: "Someone asks for access to a permission or group you own.",
+        defaults: Channels { in_app: true, email: true, text: false },
+        asks_action: true,
+        urgent: true,
+    }
+}
+
+inventory::submit! {
+    NotificationKind {
+        id: KIND_REQUEST_ANSWERED,
+        app: "gauge",
+        label: "Access request answered",
+        description: "Your access request is approved or denied.",
+        defaults: Channels { in_app: true, email: false, text: false },
+        asks_action: false,
+        urgent: false,
+    }
+}
 
 fn record_id_part(r: &RecordId) -> String {
     valence::extract_id_from_record(r).unwrap_or_default()
@@ -172,7 +219,7 @@ impl SideEffect<PermissionRequest> for PermissionRequestNotifier {
                     if let Err(e) = send_notification(
                         SendNotification {
                             user_id: owner_user_id,
-                            kind: "permission_request".to_string(),
+                            kind: KIND_REQUEST_TO_APPROVE.to_string(),
                             title: "Permission request submitted".to_string(),
                             message: format!(
                                 "A new request for {target_label} is waiting for your review."
@@ -223,7 +270,7 @@ impl SideEffect<PermissionRequest> for PermissionRequestNotifier {
                 if let Err(e) = send_notification(
                     SendNotification {
                         user_id: after.requestor().clone(),
-                        kind: "permission_request".to_string(),
+                        kind: KIND_REQUEST_ANSWERED.to_string(),
                         title: "Permission request updated".to_string(),
                         message,
                         url: Some(format!("/permission/requests/{request_id}")),
@@ -485,4 +532,24 @@ fn register_access_change_audience() {
             })
         },
     );
+}
+
+#[cfg(test)]
+mod notification_kind_tests {
+    use super::*;
+
+    #[test]
+    fn every_sent_kind_is_registered_happy() {
+        for id in [
+            ACCESS_CHANGE_KIND,
+            KIND_REQUEST_TO_APPROVE,
+            KIND_REQUEST_ANSWERED,
+        ] {
+            let kind = uf_notifications_core::kinds::kind(id)
+                .unwrap_or_else(|| panic!("{id} is not registered"));
+            assert_eq!(kind.app, "gauge", "{id}");
+            assert_eq!(kind.defaults.email, kind.asks_action, "{id}");
+            assert!(!kind.defaults.text, "{id}");
+        }
+    }
 }
