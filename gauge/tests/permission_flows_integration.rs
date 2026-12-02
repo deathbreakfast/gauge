@@ -5,10 +5,12 @@
 mod common;
 
 use common::{record_pk_id, seed_user, test_valence};
-use gauge::generated::{Permission, PermissionUserPrincipal};
+use gauge::generated::{Permission, PermissionRequest, PermissionUserPrincipal};
 use gauge::service;
 use gauge::types::{
     PermissionCreateInput, PermissionDomainCreateInput, PermissionGroupCreateInput,
+    PermissionRequestCreateInput, PermissionRequestDecision, PermissionRequestDecisionInput,
+    PermissionRequestTargetKind,
 };
 use valence::deletion::dag::DeletionDag;
 use valence::{Actor, Model};
@@ -644,4 +646,136 @@ async fn user_erase_clears_creator_and_removes_user_principal() {
             .is_none(),
         "the user principal goes with the user"
     );
+}
+
+/// Erasing a requestor removes their pending and decided requests, and erasing a decider keeps
+/// the request they decided with no approver. Neither is blocked by a Gauge restrict edge.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn user_erase_removes_requests_and_clears_decider() {
+    let system = test_valence(Actor::System {
+        operation: "permission_test_setup".to_string(),
+    })
+    .await;
+    for (id, email) in [
+        ("rq_owner", "rq_owner@example.com"),
+        ("rq_req1", "rq_req1@example.com"),
+        ("rq_req2", "rq_req2@example.com"),
+        ("rq_decider", "rq_decider@example.com"),
+    ] {
+        seed_user(id, email, &system).await;
+    }
+    super_user_seed(&system, "rq_decider").await;
+    let ctx = |id: &str| {
+        system.with_actor(Actor::User {
+            user_id: id.to_string(),
+        })
+    };
+    let owner_ctx = ctx("rq_owner");
+
+    let group = service::create_group(
+        PermissionGroupCreateInput {
+            name: "Request erase team".to_string(),
+            description: "Owners group".to_string(),
+        },
+        &owner_ctx,
+    )
+    .await
+    .expect("create group");
+    let domain = service::create_domain(
+        PermissionDomainCreateInput {
+            name: "Request erase domain".to_string(),
+            description: "request erase permissions".to_string(),
+        },
+        &owner_ctx,
+    )
+    .await
+    .expect("create domain");
+    let mut permission_ids = Vec::new();
+    for name in ["CanEraseOne", "CanEraseTwo"] {
+        let permission = service::create_permission(
+            PermissionCreateInput {
+                display_name: String::new(),
+                name: name.to_string(),
+                description: String::new(),
+                owners_group_id: record_pk_id(group.id()),
+                domain_id: record_pk_id(domain.id()),
+            },
+            &owner_ctx,
+        )
+        .await
+        .expect("create permission");
+        permission_ids.push(record_pk_id(permission.id()));
+    }
+
+    let request = |target_id: String, user: &str| {
+        let user_ctx = ctx(user);
+        async move {
+            service::create_permission_request(
+                PermissionRequestCreateInput {
+                    target_kind: PermissionRequestTargetKind::Permission,
+                    target_id,
+                    reason: "Need access".to_string(),
+                    on_behalf_of: None,
+                },
+                &user_ctx,
+            )
+            .await
+            .expect("create request")
+        }
+    };
+    // rq_req1 has one pending and one approved request; rq_req2 has one the decider approved.
+    let pending = request(permission_ids[0].clone(), "rq_req1").await;
+    let approved = request(permission_ids[1].clone(), "rq_req1").await;
+    let decided_by_other = request(permission_ids[0].clone(), "rq_req2").await;
+    for id in [&approved.id, &decided_by_other.id] {
+        service::decide_permission_request(
+            PermissionRequestDecisionInput {
+                request_id: id.clone(),
+                decision: PermissionRequestDecision::Approve,
+            },
+            &ctx("rq_decider"),
+        )
+        .await
+        .expect("approve request");
+    }
+
+    for user in ["rq_req1", "rq_decider"] {
+        let dag = DeletionDag::compute("user", user, &system)
+            .await
+            .expect("compute user deletion plan");
+        let gauge_blockers: Vec<_> = dag
+            .restrict_violations
+            .iter()
+            .filter(|v| v.blocking_table.starts_with("permission"))
+            .collect();
+        assert!(
+            gauge_blockers.is_empty(),
+            "requests must not block a wipe of {user}: {gauge_blockers:?}"
+        );
+    }
+
+    for user in ["rq_req1", "rq_decider"] {
+        valence::delete_entity_now("account", &format!("acct_{user}"), &system)
+            .await
+            .expect("erase the fixture account first, as Lepton's erase does");
+        valence::delete_entity_now("user", user, &system)
+            .await
+            .expect("erase user");
+    }
+
+    for gone in [&pending.id, &approved.id] {
+        assert!(
+            PermissionRequest::get(gone, &system, valence::use_!(r"**Test:** Check a requestor's **request** goes with the requestor in `permission_flows_integration`. CI and developers running the suite only."))
+                .await
+                .expect("read request")
+                .is_none(),
+            "request {gone} goes with its requestor"
+        );
+    }
+    let kept = PermissionRequest::get(&decided_by_other.id, &system, valence::use_!(r"**Test:** Check a **request** survives its decider's erasure in `permission_flows_integration`. CI and developers running the suite only."))
+        .await
+        .expect("read request")
+        .expect("request survives its decider");
+    assert!(kept.approver().is_none(), "approver is cleared");
 }
