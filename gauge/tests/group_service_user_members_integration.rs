@@ -294,3 +294,79 @@ async fn system_adds_and_removes_service_user_member_happy() {
         .iter()
         .any(|m| m.id == service_user.as_str()));
 }
+
+/// Access-change notices addressed to `user_id` about service user `handle`, oldest first.
+/// (The fixture world already tells alice she joined Service user creators.)
+async fn access_notices(
+    w: &service_users_fixtures::World,
+    user_id: &str,
+    handle: &str,
+) -> Vec<String> {
+    use gauge::side_effects::permission_request_notifier::ACCESS_CHANGE_KIND;
+    use valence::{RecordId, RecordPredicate, SortDirection};
+
+    uf_notifications_core::generated::Notification::query(&w.system, valence::use_!(r"**Test:** Fixture **Notification** list for `tests` so the suite can check who was told about a group member change. CI and developers running the suite only."))
+        .where_user(RecordPredicate::Equals(RecordId::new("user", user_id)))
+        .order_by_created_at(SortDirection::Asc)
+        .await
+        .expect("notifications")
+        .into_iter()
+        .filter(|row| row.kind() == ACCESS_CHANGE_KIND)
+        .map(|row| row.message().clone())
+        .filter(|message| message.starts_with(handle))
+        .collect()
+}
+
+#[tokio::test]
+async fn service_user_owner_is_told_about_group_add_and_remove_happy() {
+    // Hosts register the audience check at boot; this fixture world does not.
+    gauge::side_effects::permission_request_notifier::register_permission_request_audience();
+    let w = world().await;
+    let service_user = create_service_user(&w, "alice", "reader-bot").await;
+    let carol = w.as_user("carol");
+    add_group_member_service_user(READERS, &service_user, &carol)
+        .await
+        .expect("add service user");
+    remove_group_member_service_user(READERS, &service_user, &carol)
+        .await
+        .expect("remove service user");
+
+    let notices = access_notices(&w, "alice", "reader-bot").await;
+    assert_eq!(
+        notices,
+        vec![
+            "reader-bot was added to Test readers.".to_string(),
+            "reader-bot was removed from Test readers.".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn owner_adding_own_service_user_is_not_told_sad() {
+    use gauge::service::create_group_owner_only;
+    use gauge::types::PermissionGroupCreateInput;
+
+    // Hosts register the audience check at boot; this fixture world does not.
+    gauge::side_effects::permission_request_notifier::register_permission_request_audience();
+    let w = world().await;
+    let alice = w.as_user("alice");
+    let group = create_group_owner_only(
+        PermissionGroupCreateInput {
+            name: "Alice bots".to_string(),
+            description: String::new(),
+        },
+        &alice,
+    )
+    .await
+    .expect("alice creates and owns group");
+    let gid = common::record_pk_id(group.id());
+    let service_user = create_service_user(&w, "alice", "alice-bot").await;
+    add_group_member_service_user(&gid, &service_user, &alice)
+        .await
+        .expect("owner adds its service user");
+    remove_group_member_service_user(&gid, &service_user, &alice)
+        .await
+        .expect("owner removes its service user");
+
+    assert!(access_notices(&w, "alice", "alice-bot").await.is_empty());
+}

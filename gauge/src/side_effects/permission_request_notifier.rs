@@ -426,6 +426,22 @@ impl AccessChange {
             |g| format!("<handle> was removed from {g}."),
         )
     }
+
+    /// `service_user` was added to `group` as a member; its owner is told.
+    #[must_use]
+    pub fn service_user_added(group: &PermissionGroup, service_user: &ServiceUserId) -> Self {
+        let mut change = Self::user_added(group, "");
+        change.affected = Affected::ServiceUser(service_user.clone());
+        change
+    }
+
+    /// `service_user` was removed from `group`'s members; its owner is told.
+    #[must_use]
+    pub fn service_user_removed(group: &PermissionGroup, service_user: &ServiceUserId) -> Self {
+        let mut change = Self::user_removed(group, "");
+        change.affected = Affected::ServiceUser(service_user.clone());
+        change
+    }
 }
 
 /// Tell the person an access change affects, or a service user's owner, through the same
