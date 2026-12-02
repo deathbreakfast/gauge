@@ -625,3 +625,68 @@ async fn colliding_keys_never_share_another_users_owner_group_sad() {
         "NotAuthorized",
     );
 }
+
+#[tokio::test]
+async fn activity_lists_domain_changes_happy() {
+    use gauge::service::{
+        add_domain_owner_user, delete_domain, remove_domain_owner_user, update_domain,
+    };
+
+    let w = world().await;
+    let dave = w.as_user("dave");
+    let domain = create_domain(
+        PermissionDomainCreateInput {
+            name: "Payroll".into(),
+            description: "Fixture domain".into(),
+        },
+        &dave,
+    )
+    .await
+    .expect("dave creates a domain");
+    let domain_id = common::record_pk_id(domain.id());
+    update_domain(&domain_id, "Payroll ops".into(), "Runs".into(), &dave)
+        .await
+        .expect("dave renames it");
+    add_domain_owner_user(&domain_id, "bob", &dave)
+        .await
+        .expect("dave adds bob");
+    remove_domain_owner_user(&domain_id, "bob", &dave)
+        .await
+        .expect("dave removes bob");
+
+    let domain_rows = |page: gauge::types::Page<gauge::types::ActivityRow>| {
+        page.items
+            .into_iter()
+            .filter(|r| r.record.id == domain_id)
+            .collect::<Vec<_>>()
+    };
+    let filter = ActivityFilter {
+        kinds: vec![ActivityKind::Domain],
+        ..ActivityFilter::default()
+    };
+    let rows = domain_rows(
+        list_activity(filter.clone(), None, &w.as_user("carol"))
+            .await
+            .unwrap(),
+    );
+    let summaries: Vec<_> = rows.iter().map(|r| r.summary.as_str()).collect();
+    for want in [
+        "Created the domain Payroll ops",
+        "Renamed the domain Payroll to Payroll ops",
+        "Edited the description of Payroll ops",
+        "Made bob an owner of the domain",
+        "Removed bob as an owner of the domain",
+    ] {
+        assert!(summaries.contains(&want), "{want}: {summaries:?}");
+    }
+    for row in &rows {
+        assert_eq!(row.record.kind, RecordKind::Domain);
+        assert_eq!(row.record.label, "Payroll ops");
+        assert_eq!(row.actor_label, "dave");
+    }
+
+    delete_domain(&domain_id, &dave)
+        .await
+        .expect("dave deletes it");
+    assert_err(list_activity(filter, None, &dave).await, "NotAuthorized");
+}

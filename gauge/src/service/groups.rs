@@ -6,6 +6,8 @@ use crate::side_effects::permission_request_notifier::{notify_access_change, Acc
 use crate::super_user::{actor_is_super_user, SUPER_USER_GROUP_ID, SUPER_USER_GROUP_NAME};
 use crate::types::{HistoryDiffItemDto, ManagedStatus, PermissionGroupCreateInput};
 
+use super::membership::may_edit_members;
+
 use super::helpers::{
     canonical_user_id, ensure_group_principal, ensure_user_principal, get_group_principal_raw,
     get_group_raw, get_user_by_actor_id, get_user_principal_raw, group_has_member_principal,
@@ -937,17 +939,4 @@ pub async fn remove_group_member_group(
     )
     .await?;
     Ok(())
-}
-
-/// Who may add and remove a group's members: the group's owners (direct or through an owner
-/// group), Gauge admins and super users. System counts as a super user. Product servers put
-/// these calls behind step-up (a fresh code on the Super User group).
-async fn may_edit_members(
-    group: &crate::generated::PermissionGroup,
-    actor_candidates: &[String],
-    v: &Valence,
-) -> anyhow::Result<bool> {
-    Ok(group_has_owner_user(group, actor_candidates, v).await?
-        || actor_is_super_user(v).await?
-        || super::access::actor_is_gauge_admin(v).await?)
 }

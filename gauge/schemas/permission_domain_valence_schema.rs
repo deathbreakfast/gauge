@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::side_effects::history_logger::PermissionHistoryWriter;
 use crate::privacy_policies::{DOMAIN_OWNER_RECURSIVE, SUPER_USER_GROUP_MEMBER};
 use valence::prelude::*;
 use valence::privacy_policies::common::AUTHENTICATED;
@@ -6,11 +8,11 @@ valence_schema! {
     PermissionDomain {
         repository: "https://github.com/unified-field-dev/gauge",
         table: "permission_domain",
-        version: "0.2.0",
+        version: "0.3.0",
         database: crate::embedded_surreal::DEFAULT_STORAGE,
         description: "Permission grouping domain used to organize permission definitions",
 
-        traits: [PermissionShared],
+        traits: [PermissionShared, HistorySource],
 
         policies: {
             read: {
@@ -71,5 +73,7 @@ valence_schema! {
                 on_delete: Cascade,
             },
         ],
+
+        side_effects: [PermissionHistoryWriter]
     }
 }
