@@ -4,7 +4,7 @@ use crate::privacy_policies::{
     REQUEST_REQUESTER_WITHDRAW, REQUEST_TARGET_MAINTAINER, SUPER_USER_GROUP_MEMBER,
 };
 use valence::prelude::*;
-use valence::privacy_policies::common::{AUTHENTICATED, BLOCK_ALL};
+use valence::privacy_policies::common::{AUTHENTICATED, SYSTEM_ONLY};
 
 valence_schema! {
     PermissionRequest {
@@ -30,8 +30,10 @@ valence_schema! {
                 always_allow: [SUPER_USER_GROUP_MEMBER],
                 allow: [REQUEST_TARGET_MAINTAINER, REQUEST_REQUESTER_WITHDRAW],
             },
+            // Only the user-erase cascade removes a request (it runs as System); no session
+            // actor can delete one.
             delete: {
-                always_block: [BLOCK_ALL],
+                allow: [SYSTEM_ONLY],
             },
         },
 
