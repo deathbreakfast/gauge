@@ -5,7 +5,7 @@
 //! not the size of Gauge's tables. Every read runs on the caller's Valence; nothing switches to
 //! System.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lepton_identity::service_users::ServiceUserId;
 use valence::{RecordId, Valence};
@@ -21,11 +21,11 @@ use crate::service_users::reads::{
 };
 use crate::service_users::SERVICE_USER_PRINCIPAL_TABLE;
 use crate::types::{
-    AccessPath, GroupMembership, GroupRef, Page, PersonRow, PrincipalAccess, PrincipalKey,
-    PrincipalKind, RecordKind, RecordRef,
+    AccessPath, GroupMemberRow, GroupMembership, GroupRef, Page, PersonRow, PrincipalAccess,
+    PrincipalKey, PrincipalKind, RecordKind, RecordRef,
 };
 
-use super::access::actor_is_gauge_admin;
+use super::access::{actor_is_gauge_admin, can_edit_group};
 use super::helpers::{
     canonical_user_id, get_group_raw, get_permission_raw, principal_ref_from_record,
     raw_table_rows, require_user_id, user_label, user_principal_id,
@@ -295,21 +295,114 @@ async fn added_to_group(
         .where_source(valence::RecordPredicate::Equals(RecordId::new("permission_group", group_id)))
         .order_by_changed_at(valence::SortDirection::Desc)
         .await?;
+    let adds = newest_adds(&rows);
     let wanted = canonical_user_id(principal_id);
-    for row in rows {
-        let is_add = matches!(
-            row.field_name().as_str(),
-            "member_users" | "owner_users" | "member_service_users"
-        );
-        if is_add && canonical_user_id(row.new_value()) == wanted {
-            let added_by = match row.actor() {
-                Some(actor) => Some(user_label(actor.id(), v).await),
+    let newest = ["member_users", "owner_users", "member_service_users"]
+        .iter()
+        .filter_map(|field| adds.get(&((*field).to_string(), wanted.clone())))
+        .max_by_key(|(_, at)| *at);
+    match newest {
+        Some((actor, at)) => {
+            let added_by = match actor {
+                Some(actor) => Some(user_label(actor, v).await),
                 None => None,
             };
-            return Ok((added_by, Some(*row.changed_at())));
+            Ok((added_by, Some(*at)))
         }
+        None => Ok((None, None)),
     }
-    Ok((None, None))
+}
+
+/// The newest add row for each `(field, principal id)` in a group's history, newest-first
+/// `rows`: who wrote it (their user id, `None` for System) and when. Ids are canonical.
+fn newest_adds(
+    rows: &[PermissionHistory],
+) -> HashMap<(String, String), (Option<String>, chrono::DateTime<chrono::Utc>)> {
+    let mut out = HashMap::new();
+    for row in rows {
+        let field = row.field_name().as_str();
+        if !matches!(
+            field,
+            "member_users" | "member_groups" | "member_service_users" | "owner_users"
+        ) || row.new_value().is_empty()
+        {
+            continue;
+        }
+        out.entry((field.to_string(), canonical_user_id(row.new_value())))
+            .or_insert_with(|| (row.actor().map(|a| a.id().to_string()), *row.changed_at()));
+    }
+    out
+}
+
+/// A group's members (users, nested groups and service users), each with who added them and
+/// when, sorted by label.
+///
+/// The group page shows these instead of reading them off activity rows. One history read per
+/// call, however many members the group has.
+///
+/// # Who may call it
+///
+/// The group's owners and every Gauge admin.
+///
+/// # Errors
+///
+/// [`GaugeServiceError`]: `NotFound` for an unknown id, `NotAuthorized` for anyone else.
+/// Valence failures otherwise.
+pub async fn list_group_members(
+    group_id: &str,
+    v: &Valence,
+) -> anyhow::Result<Vec<GroupMemberRow>> {
+    let group = get_group_raw(group_id, v)
+        .await?
+        .ok_or_else(|| GaugeServiceError::not_found("permission_group", group_id))?;
+    if !can_edit_group(&group, v).await? && !actor_is_gauge_admin(v).await? {
+        return Err(GaugeServiceError::not_authorized("list a group's members").into());
+    }
+    let rows = PermissionHistory::query(v, valence::use_!(r"When an owner or Gauge admin opens **a group's page** in **Gauge**, we **read the group's history** to show who added each member and when. They see that line next to each member's name."))
+        .where_source(valence::RecordPredicate::Equals(RecordId::new("permission_group", group_id)))
+        .order_by_changed_at(valence::SortDirection::Desc)
+        .await?;
+    let adds = newest_adds(&rows);
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for principal in group.get_members_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **a group's page** in **Gauge**, we **follow the group's member edges** to list its people, nested groups and service users. They see each member by name with who added them.")).await? {
+        let Some(reference) = principal_ref_from_record(&principal, v).await? else {
+            continue;
+        };
+        if !seen.insert(format!("{:?}:{}", reference.kind, reference.id)) {
+            continue;
+        }
+        let field = match reference.kind {
+            PrincipalKind::User => "member_users",
+            PrincipalKind::Group => "member_groups",
+            PrincipalKind::ServiceUser => "member_service_users",
+        };
+        let (added_by_label, added_at) =
+            match adds.get(&(field.to_string(), canonical_user_id(&reference.id))) {
+                Some((actor, at)) => {
+                    let by = match actor {
+                        Some(actor) => Some(user_label(actor, v).await),
+                        None => None,
+                    };
+                    (by, Some(*at))
+                }
+                None => (None, None),
+            };
+        out.push(GroupMemberRow {
+            principal: reference,
+            added_by_label,
+            added_at,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.principal
+            .label
+            .to_lowercase()
+            .cmp(&b.principal.label.to_lowercase())
+            .then_with(|| a.principal.id.cmp(&b.principal.id))
+    });
+    Ok(out)
 }
 
 /// Groups the person owns (directly, or as a holder of an owner group) and the permissions

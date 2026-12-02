@@ -143,6 +143,9 @@ pub struct PermissionDetailDto {
     pub domain_id: String,
     /// Display name of the permission domain.
     pub domain_name: String,
+    /// When the permission was created.
+    #[serde(default)]
+    pub created_at: chrono::DateTime<chrono::Utc>,
     /// Principals currently granted this permission.
     ///
     /// Populated only for editors (owners-group maintainers and Super User).
@@ -329,6 +332,11 @@ pub struct PermissionRequestRowDto {
     /// request.
     #[serde(default)]
     pub on_behalf_of: Option<PrincipalRefDto>,
+    /// Names of the people who can decide the request: the owners of the permission's owners
+    /// group, or of the group, through nested owner groups. Super Users aren't listed. Filled
+    /// for every reader, so a requester sees who will review their request.
+    #[serde(default)]
+    pub reviewer_labels: Vec<String>,
 }
 
 /// A permission, named for people: its id, key and display name.
@@ -447,6 +455,17 @@ pub struct GroupMembership {
     pub added_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// A member of a group, with who added them and when.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GroupMemberRow {
+    /// The member: a user, a nested group or a service user.
+    pub principal: PrincipalRefDto,
+    /// Who added them, when the history has it.
+    pub added_by_label: Option<String>,
+    /// When they were added, when the history has it.
+    pub added_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// Everything one person or service user can do in Gauge, and why.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrincipalAccess {
@@ -510,4 +529,7 @@ pub struct ActivityRow {
     pub record: RecordRef,
     /// What kind of change it is.
     pub kind: ActivityKind,
+    /// The note the person left with the change, when they left one.
+    #[serde(default)]
+    pub note: Option<String>,
 }

@@ -10,15 +10,32 @@ use super::access::{can_edit_group, can_edit_permission, has_permission, permiss
 use super::helpers::{
     current_user_id, ensure_group_principal, ensure_user_principal, get_domain_raw, get_group_raw,
     get_permission_raw, get_user_by_actor_id, get_user_principal_raw, group_has_user,
-    pascal_case_key, permissions_named, persist_history_entry, principal_ref_from_record,
-    record_pk_id, redact_user_principal_label, require_actor_controls_owner_group,
-    require_model_id, require_raw_record, require_user_id, resolve_or_create_default_owner_group,
-    user_id_candidates, user_principal_id,
+    pascal_case_key, permissions_named, persist_history_entry, persist_history_entry_with_note,
+    principal_ref_from_record, record_pk_id, redact_user_principal_label,
+    require_actor_controls_owner_group, require_model_id, require_raw_record, require_user_id,
+    resolve_or_create_default_owner_group, user_id_candidates, user_principal_id,
 };
 use crate::side_effects::permission_request_notifier::{notify_access_change, AccessChange};
 
 /// Longest display name a permission takes, the same limit as its key.
 const MAX_DISPLAY_NAME_CHARS: usize = 200;
+
+/// Longest note a grant takes, matching `MaxLength(2000)` on `permission_history.note`.
+pub const MAX_GRANT_NOTE_CHARS: usize = 2000;
+
+/// A grant's note, trimmed; `None` for no note or a blank one.
+fn grant_note(note: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if note.chars().count() > MAX_GRANT_NOTE_CHARS {
+        return Err(super::GaugeServiceError::validation(format!(
+            "Note is too long (max {MAX_GRANT_NOTE_CHARS} characters)"
+        ))
+        .into());
+    }
+    Ok(Some(note.to_string()))
+}
 
 /// Create a new permission under the given domain and owners group.
 ///
@@ -249,7 +266,25 @@ pub async fn grant_permission_to_user(
     user_id: &str,
     v: &Valence,
 ) -> anyhow::Result<()> {
+    grant_permission_to_user_with_note(permission_id, user_id, None, v).await
+}
+
+/// [`grant_permission_to_user`] with a note for the activity log, kept on the grant's history
+/// row and shown on its [`ActivityRow`](crate::types::ActivityRow).
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError): `Validation` for a note over
+/// [`MAX_GRANT_NOTE_CHARS`], `NotAuthorized` when the caller can't edit the permission.
+/// Valence failures otherwise.
+pub async fn grant_permission_to_user_with_note(
+    permission_id: &str,
+    user_id: &str,
+    note: Option<&str>,
+    v: &Valence,
+) -> anyhow::Result<()> {
     let actor_user_id = require_user_id(v)?;
+    let note = grant_note(note)?;
     let system = v;
     let permission = get_permission_raw(permission_id, system)
         .await?
@@ -262,7 +297,7 @@ pub async fn grant_permission_to_user(
     permission
         .relate_to_allowed_principal_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **grants a permission** in **Gauge**, we **write the allowed-principal edge** so that user or group may use the permission. Operators see the updated allow list on the permission detail."))
         .await?;
-    persist_history_entry(
+    persist_history_entry_with_note(
         v,
         "permission",
         permission_id.to_string(),
@@ -273,6 +308,7 @@ pub async fn grant_permission_to_user(
             old_value: serde_json::Value::Null,
             new_value: serde_json::Value::String(user_id.to_string()),
         }],
+        note,
     )
     .await?;
     notify_access_change(v, AccessChange::user_granted(&permission, user_id)).await;
@@ -298,7 +334,24 @@ pub async fn grant_permission_to_service_user_checked(
     service_user: &lepton_identity::service_users::ServiceUserId,
     v: &Valence,
 ) -> anyhow::Result<()> {
+    grant_permission_to_service_user_with_note(permission_id, service_user, None, v).await
+}
+
+/// [`grant_permission_to_service_user_checked`] with a note for the activity log, kept on the
+/// grant's history row and shown on its [`ActivityRow`](crate::types::ActivityRow).
+///
+/// # Errors
+///
+/// As [`grant_permission_to_service_user_checked`], plus `Validation` for a note over
+/// [`MAX_GRANT_NOTE_CHARS`].
+pub async fn grant_permission_to_service_user_with_note(
+    permission_id: &str,
+    service_user: &lepton_identity::service_users::ServiceUserId,
+    note: Option<&str>,
+    v: &Valence,
+) -> anyhow::Result<()> {
     let actor_user_id = require_user_id(v)?;
+    let note = grant_note(note)?;
     let permission = get_permission_raw(permission_id, v)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Permission not found: {permission_id}"))?;
@@ -310,8 +363,15 @@ pub async fn grant_permission_to_service_user_checked(
             super::GaugeServiceError::not_found("service_user", service_user.as_str()).into(),
         );
     }
-    relate_permission_to_service_user(&permission, permission_id, service_user, actor_user_id, v)
-        .await
+    relate_permission_to_service_user(
+        &permission,
+        permission_id,
+        service_user,
+        actor_user_id,
+        note,
+        v,
+    )
+    .await
 }
 
 /// Grant `permission_id` directly to `service_user` on behalf of an approved access request.
@@ -337,8 +397,15 @@ pub async fn grant_permission_to_service_user_approved(
     if !can_edit_permission(&permission, v).await? {
         return Err(super::GaugeServiceError::not_authorized("edit permission").into());
     }
-    relate_permission_to_service_user(&permission, permission_id, service_user, actor_user_id, v)
-        .await
+    relate_permission_to_service_user(
+        &permission,
+        permission_id,
+        service_user,
+        actor_user_id,
+        None,
+        v,
+    )
+    .await
 }
 
 /// Shared write path: ensure the principal row, write the allowed-principal edge and record
@@ -348,6 +415,7 @@ async fn relate_permission_to_service_user(
     permission_id: &str,
     service_user: &lepton_identity::service_users::ServiceUserId,
     actor_user_id: String,
+    note: Option<String>,
     v: &Valence,
 ) -> anyhow::Result<()> {
     let principal =
@@ -359,7 +427,7 @@ async fn relate_permission_to_service_user(
     permission
         .relate_to_allowed_principal_record(&principal_id, v, valence::use_!(r"When an operator **grants a permission to a service user** in **Gauge**, we **write the allowed-principal edge** so the service user may use the permission while it is active. Operators see the updated allow list on the permission detail."))
         .await?;
-    persist_history_entry(
+    persist_history_entry_with_note(
         v,
         "permission",
         permission_id.to_string(),
@@ -370,6 +438,7 @@ async fn relate_permission_to_service_user(
             old_value: serde_json::Value::Null,
             new_value: serde_json::Value::String(service_user.as_str().to_string()),
         }],
+        note,
     )
     .await?;
     notify_access_change(
@@ -552,7 +621,25 @@ pub async fn grant_permission_to_group(
     group_id: &str,
     v: &Valence,
 ) -> anyhow::Result<()> {
+    grant_permission_to_group_with_note(permission_id, group_id, None, v).await
+}
+
+/// [`grant_permission_to_group`] with a note for the activity log, kept on the grant's history
+/// row and shown on its [`ActivityRow`](crate::types::ActivityRow).
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError): `Validation` for a note over
+/// [`MAX_GRANT_NOTE_CHARS`], `NotAuthorized` when the caller can't edit the permission.
+/// Valence failures otherwise.
+pub async fn grant_permission_to_group_with_note(
+    permission_id: &str,
+    group_id: &str,
+    note: Option<&str>,
+    v: &Valence,
+) -> anyhow::Result<()> {
     let actor_user_id = require_user_id(v)?;
+    let note = grant_note(note)?;
     let system = v;
     let permission = get_permission_raw(permission_id, system)
         .await?
@@ -565,7 +652,7 @@ pub async fn grant_permission_to_group(
     permission
         .relate_to_allowed_principal_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **grants a permission** in **Gauge**, we **write the allowed-principal edge** so that user or group may use the permission. Operators see the updated allow list on the permission detail."))
         .await?;
-    persist_history_entry(
+    persist_history_entry_with_note(
         v,
         "permission",
         permission_id.to_string(),
@@ -576,6 +663,7 @@ pub async fn grant_permission_to_group(
             old_value: serde_json::Value::Null,
             new_value: serde_json::Value::String(group_id.to_string()),
         }],
+        note,
     )
     .await?;
     Ok(())
@@ -678,6 +766,7 @@ pub async fn get_permission_detail(
             .unwrap_or_default(),
         domain_id: record_pk_id(domain.id()),
         domain_name: domain.name().clone(),
+        created_at: *permission.created_at(),
         allow_list,
         can_request_access,
     }))

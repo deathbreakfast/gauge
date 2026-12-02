@@ -15,11 +15,13 @@ use gauge::resource_permissions::{
 };
 use gauge::service::{
     actor_can, add_group_member_group, add_group_member_service_user, add_group_member_user,
-    create_domain, create_group, create_permission, create_permission_request,
-    decide_permission_request, deny_request, get_permission_detail, grant_permission_to_group,
-    grant_permission_to_user, list_activity, list_effective_holders, list_group_access,
+    count_effective_holders, create_domain, create_group, create_permission,
+    create_permission_request, decide_permission_request, deny_request, get_permission_detail,
+    get_permission_request_detail, grant_permission_to_group, grant_permission_to_user,
+    grant_permission_to_user_with_note, list_activity, list_all_permission_requests,
+    list_effective_holders, list_group_access, list_group_members, list_record_activity,
     list_resource_activity, principal_access, principal_access_self, remove_group_member_user,
-    withdraw_request, GaugeServiceError,
+    withdraw_request, GaugeServiceError, MAX_GRANT_NOTE_CHARS,
 };
 use gauge::service_users::{
     __test_reach_read_count, __test_reset_reach_read_count, service_user_effective_permissions,
@@ -623,5 +625,268 @@ async fn colliding_keys_never_share_another_users_owner_group_sad() {
     assert_err(
         list_effective_holders(&bobs_id, &w.as_user("alice")).await,
         "NotAuthorized",
+    );
+}
+
+#[tokio::test]
+async fn permission_detail_carries_created_at_happy() {
+    let w = world().await;
+    let before = chrono::Utc::now() - chrono::Duration::minutes(1);
+    let permission_id = payroll(&w).await;
+    let detail = get_permission_detail(&permission_id, &w.as_user("bob"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(detail.created_at > before, "{:?}", detail.created_at);
+}
+
+#[tokio::test]
+async fn grant_note_shows_on_the_activity_row_happy() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let dave = w.as_user("dave");
+    grant_permission_to_user_with_note(
+        &permission_id,
+        "bob",
+        Some("  Covering payroll in May "),
+        &dave,
+    )
+    .await
+    .unwrap();
+    grant_permission_to_user_with_note(&permission_id, "alice", Some("   "), &dave)
+        .await
+        .unwrap();
+    let page = list_record_activity(
+        &RecordRef {
+            kind: RecordKind::Permission,
+            id: permission_id.clone(),
+            label: String::new(),
+        },
+        None,
+        &dave,
+    )
+    .await
+    .unwrap();
+    let bob = page
+        .items
+        .iter()
+        .find(|r| r.summary == "Gave bob Approve payroll runs")
+        .unwrap_or_else(|| panic!("{:?}", page.items));
+    assert_eq!(bob.note.as_deref(), Some("Covering payroll in May"));
+    let alice = page
+        .items
+        .iter()
+        .find(|r| r.summary == "Gave alice Approve payroll runs")
+        .unwrap();
+    assert_eq!(alice.note, None, "a blank note is no note");
+}
+
+#[tokio::test]
+async fn grant_note_over_the_limit_is_refused_sad() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let dave = w.as_user("dave");
+    let long = "x".repeat(MAX_GRANT_NOTE_CHARS + 1);
+    assert_err(
+        grant_permission_to_user_with_note(&permission_id, "bob", Some(&long), &dave).await,
+        "Validation",
+    );
+    let holders = list_effective_holders(&permission_id, &dave).await.unwrap();
+    assert!(
+        holders.iter().all(|h| h.principal.id != "bob"),
+        "nothing granted"
+    );
+}
+
+#[tokio::test]
+async fn group_members_carry_who_added_them_happy() {
+    let w = world().await;
+    let dave = w.as_user("dave");
+    let clerks = group("Payroll clerks", &dave).await;
+    let nested = group("Payroll interns", &dave).await;
+    add_group_member_user(&clerks, "bob", &dave).await.unwrap();
+    add_group_member_group(&clerks, &nested, &dave)
+        .await
+        .unwrap();
+
+    let members = list_group_members(&clerks, &dave).await.unwrap();
+    let bob = members
+        .iter()
+        .find(|m| m.principal.id == "bob")
+        .unwrap_or_else(|| panic!("{members:?}"));
+    assert_eq!(bob.added_by_label.as_deref(), Some("dave"));
+    assert!(bob.added_at.is_some());
+    let interns = members
+        .iter()
+        .find(|m| m.principal.kind == PrincipalKind::Group)
+        .unwrap_or_else(|| panic!("{members:?}"));
+    assert_eq!(interns.principal.label, "Payroll interns");
+    assert_eq!(interns.added_by_label.as_deref(), Some("dave"));
+
+    list_group_members(&clerks, &w.as_user("carol"))
+        .await
+        .expect("Gauge admin reads");
+}
+
+#[tokio::test]
+async fn group_members_refuse_non_owner_sad() {
+    let w = world().await;
+    let dave = w.as_user("dave");
+    let clerks = group("Payroll clerks", &dave).await;
+    add_group_member_user(&clerks, "bob", &dave).await.unwrap();
+    assert_err(
+        list_group_members(&clerks, &w.as_user("bob")).await,
+        "NotAuthorized",
+    );
+    assert_err(list_group_members("no_such_group", &dave).await, "NotFound");
+}
+
+#[tokio::test]
+async fn holder_counts_match_the_holder_list_happy() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let dave = w.as_user("dave");
+    let clerks = group("Payroll clerks", &dave).await;
+    add_group_member_user(&clerks, "alice", &dave)
+        .await
+        .unwrap();
+    grant_permission_to_group(&permission_id, &clerks, &dave)
+        .await
+        .unwrap();
+    grant_permission_to_user(&permission_id, "bob", &dave)
+        .await
+        .unwrap();
+
+    let ids = vec![permission_id.clone(), "no_such_permission".to_string()];
+    let counts = count_effective_holders(&ids, &dave).await.unwrap();
+    let listed = list_effective_holders(&permission_id, &dave).await.unwrap();
+    assert_eq!(counts.get(&permission_id), Some(&listed.len()));
+    assert!(
+        listed.len() >= 3,
+        "bob, alice, dave and Super Users: {listed:?}"
+    );
+    assert!(!counts.contains_key("no_such_permission"));
+}
+
+#[tokio::test]
+async fn holder_counts_skip_permissions_the_caller_cant_list_sad() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let counts = count_effective_holders(std::slice::from_ref(&permission_id), &w.as_user("bob"))
+        .await
+        .unwrap();
+    assert!(counts.is_empty(), "{counts:?}");
+    let counts = count_effective_holders(std::slice::from_ref(&permission_id), &w.as_user("carol"))
+        .await
+        .unwrap();
+    assert!(counts.contains_key(&permission_id), "Gauge admin counts");
+}
+
+#[tokio::test]
+async fn record_activity_answers_owner_with_history_and_requests_happy() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let request_id = pending_request(&w, &permission_id).await;
+    let dave = w.as_user("dave");
+    deny_request(&request_id, "Ask your manager first", &dave)
+        .await
+        .unwrap();
+    let record = RecordRef {
+        kind: RecordKind::Permission,
+        id: permission_id.clone(),
+        label: String::new(),
+    };
+    let page = list_record_activity(&record, None, &dave).await.unwrap();
+    let summaries: Vec<_> = page.items.iter().map(|r| r.summary.as_str()).collect();
+    assert!(
+        summaries.contains(&"Created the permission Approve payroll runs"),
+        "{summaries:?}"
+    );
+    assert!(
+        summaries.contains(&"Asked for Approve payroll runs"),
+        "{summaries:?}"
+    );
+    assert!(
+        summaries.contains(&"Denied alice's request for Approve payroll runs"),
+        "{summaries:?}"
+    );
+    assert!(page.next_cursor.is_none());
+}
+
+#[tokio::test]
+async fn record_activity_refuses_requester_and_outsider_sad() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    pending_request(&w, &permission_id).await;
+    let record = RecordRef {
+        kind: RecordKind::Permission,
+        id: permission_id,
+        label: String::new(),
+    };
+    for who in ["alice", "bob"] {
+        assert_err(
+            list_record_activity(&record, None, &w.as_user(who)).await,
+            "NotAuthorized",
+        );
+    }
+    let domain = RecordRef {
+        kind: RecordKind::Domain,
+        id: "payroll".into(),
+        label: String::new(),
+    };
+    assert_err(
+        list_record_activity(&domain, None, &w.as_user("carol")).await,
+        "Validation",
+    );
+}
+
+#[tokio::test]
+async fn requester_sees_reviewer_names_happy() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let request_id = pending_request(&w, &permission_id).await;
+    let row = get_permission_request_detail(&request_id, &w.as_user("alice"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!row.can_review);
+    assert_eq!(row.reviewer_labels, vec!["dave".to_string()]);
+}
+
+#[tokio::test]
+async fn every_request_list_pages_for_gauge_admin_happy() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    let first = pending_request(&w, &permission_id).await;
+    withdraw_request(&first, &w.as_user("alice")).await.unwrap();
+    let second = pending_request(&w, &permission_id).await;
+
+    let page = list_all_permission_requests(None, &w.as_user("carol"))
+        .await
+        .unwrap();
+    let ids: Vec<_> = page.items.iter().map(|r| r.id.as_str()).collect();
+    assert!(
+        ids.contains(&first.as_str()) && ids.contains(&second.as_str()),
+        "{ids:?}"
+    );
+    assert!(page.next_cursor.is_none());
+    let past_the_end = list_all_permission_requests(Some("50"), &w.as_user("carol"))
+        .await
+        .unwrap();
+    assert!(past_the_end.items.is_empty());
+}
+
+#[tokio::test]
+async fn every_request_list_refuses_non_admin_sad() {
+    let w = world().await;
+    let permission_id = payroll(&w).await;
+    pending_request(&w, &permission_id).await;
+    assert_err(
+        list_all_permission_requests(None, &w.as_user("dave")).await,
+        "NotAuthorized",
+    );
+    assert_err(
+        list_all_permission_requests(Some("not-a-number"), &w.as_user("carol")).await,
+        "Validation",
     );
 }

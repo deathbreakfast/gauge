@@ -68,6 +68,7 @@ async fn seed_permission_history_on_permission(
     actor_user: &str,
 ) -> anyhow::Result<()> {
     let history = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", permission_id),
         "description".to_string(),
         "old".to_string(),
@@ -86,6 +87,7 @@ async fn seed_permission_history_on_group(
     actor_user: &str,
 ) -> anyhow::Result<()> {
     let history = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission_group", group_id),
         "description".to_string(),
         "old".to_string(),
@@ -650,6 +652,7 @@ async fn permission_history_create_owner_happy_outsider_forge_denied_sad() -> an
     let outsider_v = user_ctx(&system, outsider_user);
 
     let owner_row = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", "perm_hist_forge_1"),
         "note".to_string(),
         String::new(),
@@ -662,6 +665,7 @@ async fn permission_history_create_owner_happy_outsider_forge_denied_sad() -> an
         .expect("owner may create permission_history via defer→parent Update");
 
     let forged = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", "perm_hist_forge_1"),
         "forged_field".to_string(),
         String::new(),
