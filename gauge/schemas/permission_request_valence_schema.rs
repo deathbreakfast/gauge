@@ -4,13 +4,13 @@ use crate::privacy_policies::{
     REQUEST_REQUESTER_WITHDRAW, REQUEST_TARGET_MAINTAINER, SUPER_USER_GROUP_MEMBER,
 };
 use valence::prelude::*;
-use valence::privacy_policies::common::{AUTHENTICATED, BLOCK_ALL};
+use valence::privacy_policies::common::{AUTHENTICATED, SYSTEM_ONLY};
 
 valence_schema! {
     PermissionRequest {
         repository: "https://github.com/unified-field-dev/gauge",
         table: "permission_request",
-        version: "0.2.1",
+        version: "0.2.2",
         database: crate::embedded_surreal::DEFAULT_STORAGE,
         description: "Request from a user to gain access to a permission or permission group",
 
@@ -30,8 +30,10 @@ valence_schema! {
                 always_allow: [SUPER_USER_GROUP_MEMBER],
                 allow: [REQUEST_TARGET_MAINTAINER, REQUEST_REQUESTER_WITHDRAW],
             },
+            // Only the user-erase cascade removes a request (it runs as System); no session
+            // actor can delete one.
             delete: {
-                always_block: [BLOCK_ALL],
+                allow: [SYSTEM_ONLY],
             },
         },
 
@@ -94,14 +96,14 @@ valence_schema! {
                 table: "user",
                 cardinality: HasOne,
                 required: true,
-                on_delete: Restrict,
+                on_delete: Cascade,
                 model: "lepton::generated::User",
             },
             approver: {
                 table: "user",
                 cardinality: HasOne,
                 required: false,
-                on_delete: Restrict,
+                on_delete: SetNull,
                 model: "lepton::generated::User",
             },
             target: {
