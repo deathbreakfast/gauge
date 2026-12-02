@@ -269,6 +269,26 @@ impl PermissionHistoryWriter {
                     )
                     .await?;
                 }
+                // Management fields: who manages the group, its id there, and its status.
+                for (field, change) in [
+                    ("managed_by", &fields.managed_by),
+                    ("external_ref", &fields.external_ref),
+                    ("managed_status", &fields.managed_status),
+                ] {
+                    if change.has_changed() {
+                        append_parts(
+                            source.clone(),
+                            history_field_changed(
+                                field,
+                                &display_opt(change.before()),
+                                &display_opt(change.after()),
+                            ),
+                            actor.clone(),
+                            valence,
+                        )
+                        .await?;
+                    }
+                }
             }
             MutationKind::Delete => {
                 if matches!(mutation.valence().actor(), Actor::System { .. }) {

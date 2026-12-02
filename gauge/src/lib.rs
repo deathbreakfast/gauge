@@ -460,7 +460,8 @@
 //! as System: any other member edit is refused with
 //! `managed_group: members of this group come from {managed_by}; change them there`. Owners
 //! still grant the group permissions and nest it in other groups, and the sync records an
-//! archived or restored team with [`service::set_managed_group_status`]. Next:
+//! archived or restored team with [`service::set_managed_group_status`]. A group made before
+//! the product managed it is taken over with [`service::adopt_managed_group`]. Next:
 //! [Grant and revoke](#grant-and-revoke-allow-lists).
 //!
 //! ## Grant and revoke allow-lists

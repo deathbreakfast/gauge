@@ -62,8 +62,8 @@ pub use error::GaugeServiceError;
 pub use group_membership_bulk::clear_group_members;
 pub use groups::{
     add_group_member_group, add_group_member_user, add_group_owner_group, add_group_owner_user,
-    create_group, create_group_owner_only, create_managed_group, delete_group, leave_group,
-    remove_group_member_group, remove_group_member_user, remove_group_owner_group,
+    adopt_managed_group, create_group, create_group_owner_only, create_managed_group, delete_group,
+    leave_group, remove_group_member_group, remove_group_member_user, remove_group_owner_group,
     remove_group_owner_user, set_managed_group_status, update_group,
 };
 pub use holders::{list_effective_holders, list_group_access, list_permission_holders};
