@@ -70,6 +70,7 @@ pub use groups::{
 };
 pub use holders::{
     count_effective_holders, list_effective_holders, list_group_access, list_permission_holders,
+    MAX_HOLDER_COUNT_IDS,
 };
 pub use people::{
     list_group_members, list_people, principal_access, principal_access_self, PEOPLE_PAGE_SIZE,

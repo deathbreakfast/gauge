@@ -21,7 +21,7 @@ use gauge::service::{
     grant_permission_to_user_with_note, list_activity, list_all_permission_requests,
     list_effective_holders, list_group_access, list_group_members, list_record_activity,
     list_resource_activity, principal_access, principal_access_self, remove_group_member_user,
-    withdraw_request, GaugeServiceError, MAX_GRANT_NOTE_CHARS,
+    withdraw_request, GaugeServiceError, MAX_GRANT_NOTE_CHARS, MAX_HOLDER_COUNT_IDS,
 };
 use gauge::service_users::{
     __test_reach_read_count, __test_reset_reach_read_count, service_user_effective_permissions,
@@ -780,6 +780,11 @@ async fn holder_counts_skip_permissions_the_caller_cant_list_sad() {
         .await
         .unwrap();
     assert!(counts.contains_key(&permission_id), "Gauge admin counts");
+    let too_many = vec![permission_id; MAX_HOLDER_COUNT_IDS + 1];
+    assert_err(
+        count_effective_holders(&too_many, &w.as_user("carol")).await,
+        "Validation",
+    );
 }
 
 #[tokio::test]

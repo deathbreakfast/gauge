@@ -207,6 +207,9 @@ pub async fn list_effective_holders(
     Ok(out)
 }
 
+/// Most permission ids one [`count_effective_holders`] call takes: a list page's worth.
+pub const MAX_HOLDER_COUNT_IDS: usize = 100;
+
 /// How many principals hold each permission in `permission_ids`, keyed by permission id: for
 /// each one, the length [`list_effective_holders`] would return.
 ///
@@ -223,11 +226,18 @@ pub async fn list_effective_holders(
 ///
 /// # Errors
 ///
-/// Valence failures.
+/// [`GaugeServiceError::Validation`] for more than [`MAX_HOLDER_COUNT_IDS`] ids, before any
+/// read. Valence failures otherwise.
 pub async fn count_effective_holders(
     permission_ids: &[String],
     v: &Valence,
 ) -> anyhow::Result<HashMap<String, usize>> {
+    if permission_ids.len() > MAX_HOLDER_COUNT_IDS {
+        return Err(GaugeServiceError::validation(format!(
+            "Ask for at most {MAX_HOLDER_COUNT_IDS} permissions at a time"
+        ))
+        .into());
+    }
     let is_admin = actor_is_gauge_admin(v).await?;
     let mut super_users = None;
     let mut out = HashMap::new();
