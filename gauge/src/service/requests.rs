@@ -12,20 +12,21 @@ use crate::service_users::access::{
 use crate::service_users::SERVICE_USER_PRINCIPAL_TABLE;
 use crate::super_user::actor_is_super_user;
 use crate::types::{
-    HistoryDiffItemDto, HistoryEntryDto, PermissionRequestCreateInput, PermissionRequestDecision,
-    PermissionRequestDecisionInput, PermissionRequestRowDto, PermissionRequestTargetKind,
-    PrincipalKind, PrincipalRefDto,
+    HistoryDiffItemDto, HistoryEntryDto, Page, PermissionRequestCreateInput,
+    PermissionRequestDecision, PermissionRequestDecisionInput, PermissionRequestRowDto,
+    PermissionRequestTargetKind, PrincipalKind, PrincipalRefDto,
 };
 
 use super::access::{
-    actor_can_review_target, can_edit_group, can_edit_permission, permission_allows_user,
-    request_target_kind_from_record, request_target_record,
+    actor_can_review_target, actor_is_gauge_admin, can_edit_group, can_edit_permission,
+    permission_allows_user, request_target_kind_from_record, request_target_record,
 };
 use super::groups::add_group_member_user;
 use super::helpers::{
-    get_group_raw, get_permission_raw, get_request_raw, get_user_by_actor_id, group_has_user,
-    map_request_status, record_pk_id, require_model_id, require_user_id, user_id_candidates,
-    user_label,
+    canonical_user_id, get_group_principal_raw, get_group_raw, get_permission_raw, get_request_raw,
+    get_user_by_actor_id, get_user_principal_raw, group_has_user, map_request_status,
+    principal_kind_from_record, record_pk_id, require_model_id, require_user_id,
+    user_id_candidates, user_label,
 };
 use super::permissions::{grant_permission_to_service_user_approved, grant_permission_to_user};
 use super::service_user_members::{
@@ -37,6 +38,9 @@ pub const MAX_REQUEST_REASON_CHARS: usize = 2000;
 
 /// Refusal for an `on_behalf_of` the actor doesn't own, or that doesn't exist.
 const NOT_OWNED_SERVICE_USER: &str = "You can only request access for a service user you own";
+
+/// Rows per page of [`list_all_permission_requests`].
+pub const REQUESTS_PAGE_SIZE: usize = 50;
 
 /// Cap for [`list_history`] rows loaded from Valence and returned after ownership filtering.
 pub const MAX_HISTORY_LIST_ROWS: usize = 500;
@@ -80,6 +84,7 @@ pub async fn request_row_from_model(
         Some(id) => Some(user_label(id, v).await),
         None => None,
     };
+    let reviewer_labels = reviewer_labels(target, v).await?;
 
     Ok(PermissionRequestRowDto {
         id: record_pk_id(request.id()),
@@ -99,7 +104,71 @@ pub async fn request_row_from_model(
         decided_at: request.decided_at().copied(),
         deny_reason: request.deny_reason().cloned(),
         on_behalf_of,
+        reviewer_labels,
     })
+}
+
+/// Names of the people who can decide a request for `target`: the owners of a permission's
+/// owners group, or of a group, following owner groups down to the people in them (the rule
+/// [`actor_can_review_target`] checks). Super Users can also decide but aren't listed. Sorted,
+/// without duplicates; empty for a deleted target.
+///
+/// Reads run on the caller's Valence, so a requester gets these names without seeing the
+/// group's owners list.
+async fn reviewer_labels(target: &RecordId, v: &Valence) -> anyhow::Result<Vec<String>> {
+    let target_id = valence::extract_id_from_record(target).unwrap_or_default();
+    let start = match target.table() {
+        "permission" => match get_permission_raw(&target_id, v).await? {
+            Some(permission) => {
+                let owners_group_id =
+                    valence::extract_id_from_record(permission.owners_group()).unwrap_or_default();
+                get_group_raw(&owners_group_id, v).await?
+            }
+            None => None,
+        },
+        "permission_group" => get_group_raw(&target_id, v).await?,
+        _ => None,
+    };
+    let mut queue: Vec<_> = start.into_iter().collect();
+    let mut visited = std::collections::HashSet::new();
+    let mut user_ids = std::collections::BTreeSet::new();
+    while let Some(group) = queue.pop() {
+        if !visited.insert(record_pk_id(group.id())) {
+            continue;
+        }
+        for owner in group.get_owners_record_ids(v, valence::use_!(r"When someone opens **an access request** in **Gauge**, we **follow the owner edges** of the permission's owners group (or of the group asked for) to name the people who will review it. The requester and the reviewers see those names on the request.")).await? {
+            let owner_id = owner.id().to_string();
+            match principal_kind_from_record(&owner) {
+                Some(PrincipalKind::User) => {
+                    if let Some(principal) = get_user_principal_raw(&owner_id, v).await? {
+                        let user_id =
+                            valence::extract_id_from_record(principal.user()).unwrap_or_default();
+                        if !user_id.is_empty() {
+                            user_ids.insert(canonical_user_id(&user_id));
+                        }
+                    }
+                }
+                Some(PrincipalKind::Group) => {
+                    if let Some(principal) = get_group_principal_raw(&owner_id, v).await? {
+                        let group_id =
+                            valence::extract_id_from_record(principal.group()).unwrap_or_default();
+                        if let Some(nested) = get_group_raw(&group_id, v).await? {
+                            queue.push(nested);
+                        }
+                    }
+                }
+                // Service users never own groups, so they never review.
+                Some(PrincipalKind::ServiceUser) | None => {}
+            }
+        }
+    }
+    let mut labels = Vec::with_capacity(user_ids.len());
+    for user_id in &user_ids {
+        labels.push(user_label(user_id, v).await);
+    }
+    labels.sort_by_key(|label| label.to_lowercase());
+    labels.dedup();
+    Ok(labels)
 }
 
 /// Build the display reference for a request's `on_behalf_of` service user: its handle as the
@@ -398,6 +467,51 @@ pub async fn list_permission_requests_for_actor(
         out.push(request_row_from_model(&row, v).await?);
     }
     Ok(out)
+}
+
+/// Every access request in Gauge, newest first, one page at a time, for the admin view.
+///
+/// Covers every status (pending, approved, denied, withdrawn). Pass the previous page's
+/// `next_cursor` as `cursor` for the next page.
+///
+/// # Who may call it
+///
+/// Gauge admins only. Everyone else lists their own requests with
+/// [`list_permission_requests_for_actor`] and their review queue with
+/// [`list_permission_requests_for_review`].
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError): `NotAuthorized` for anyone else;
+/// `Validation` for a cursor this function didn't hand out. Valence failures otherwise.
+pub async fn list_all_permission_requests(
+    cursor: Option<&str>,
+    v: &Valence,
+) -> anyhow::Result<Page<PermissionRequestRowDto>> {
+    if !actor_is_gauge_admin(v).await? {
+        return Err(super::GaugeServiceError::not_authorized("list every access request").into());
+    }
+    let offset: usize = match cursor.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(c) => c
+            .parse()
+            .map_err(|_| super::GaugeServiceError::validation("That page link is not valid"))?,
+        None => 0,
+    };
+    // One row past the page says whether there is a next one.
+    let limit = u32::try_from(offset + REQUESTS_PAGE_SIZE + 1).unwrap_or(u32::MAX);
+    let rows = PermissionRequest::query(v, valence::use_!(r"When a Gauge admin opens **every access request**, **Gauge** **lists the requests**, newest first, to show who asked for what and how each was decided. Only Gauge admins see this list."))
+        .order_by_created_at(valence::SortDirection::Desc)
+        .limit(limit)
+        .await?;
+    let has_next = rows.len() > offset + REQUESTS_PAGE_SIZE;
+    let mut items = Vec::with_capacity(REQUESTS_PAGE_SIZE);
+    for row in rows.iter().skip(offset).take(REQUESTS_PAGE_SIZE) {
+        items.push(request_row_from_model(row, v).await?);
+    }
+    Ok(Page {
+        items,
+        next_cursor: has_next.then(|| (offset + REQUESTS_PAGE_SIZE).to_string()),
+    })
 }
 
 /// List pending access requests the current actor may review. Super users get an

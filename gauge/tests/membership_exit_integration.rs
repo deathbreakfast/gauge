@@ -396,6 +396,7 @@ async fn forged_self_removal_history_refused_sad() {
     seed_user("mallory", "mallory@example.test", &system).await;
 
     let row = PermissionHistory::new(
+        None,
         RecordId::new("permission_group", &gid),
         "member_users".to_string(),
         "mallory".to_string(),

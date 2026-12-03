@@ -620,11 +620,34 @@ pub async fn persist_history_entry(
     v: &Valence,
     subject_kind: &str,
     subject_id: String,
-    _action: &str,
+    action: &str,
     actor_user_id: Option<String>,
     fields: Vec<HistoryDiffItemDto>,
 ) -> anyhow::Result<()> {
-    use crate::side_effects::history_logger::append_history_row;
+    persist_history_entry_with_note(
+        v,
+        subject_kind,
+        subject_id,
+        action,
+        actor_user_id,
+        fields,
+        None,
+    )
+    .await
+}
+
+/// [`persist_history_entry`] with the note the actor left for the activity log, stored on every
+/// row written.
+pub async fn persist_history_entry_with_note(
+    v: &Valence,
+    subject_kind: &str,
+    subject_id: String,
+    _action: &str,
+    actor_user_id: Option<String>,
+    fields: Vec<HistoryDiffItemDto>,
+    note: Option<String>,
+) -> anyhow::Result<()> {
+    use crate::side_effects::history_logger::append_history_row_with_note;
     use record_history::{history_edge_added, history_edge_removed, history_field_changed};
 
     let source = RecordId::new(subject_kind, &subject_id);
@@ -643,7 +666,7 @@ pub async fn persist_history_entry(
         } else {
             history_field_changed(&item.field, &old_s, &new_s)
         };
-        append_history_row(source.clone(), parts, actor.clone(), v).await?;
+        append_history_row_with_note(source.clone(), parts, actor.clone(), note.clone(), v).await?;
     }
     Ok(())
 }

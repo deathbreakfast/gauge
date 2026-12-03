@@ -181,6 +181,100 @@ pub async fn list_effective_holders(
         return Err(GaugeServiceError::not_authorized("list who has access").into());
     }
 
+    let super_users = super_user_principals(v).await?;
+    let holders = collect_holders(&permission, &super_users, v).await?;
+    let since = direct_grant_times(permission_id, v).await?;
+    let mut out = Vec::new();
+    for (principal, paths) in holders.into_values() {
+        let Some(reference) = resolve_holder(&principal, v).await? else {
+            continue;
+        };
+        out.push(HolderRow {
+            label: reference.label.clone(),
+            kind: reference.kind.clone(),
+            owner_label: reference.owner_label.clone(),
+            since: since.get(&reference.id).copied(),
+            principal: reference,
+            paths,
+        });
+    }
+    out.sort_by(|a, b| {
+        a.label
+            .to_lowercase()
+            .cmp(&b.label.to_lowercase())
+            .then_with(|| a.principal.id.cmp(&b.principal.id))
+    });
+    Ok(out)
+}
+
+/// Most permission ids one [`count_effective_holders`] call takes: a list page's worth.
+pub const MAX_HOLDER_COUNT_IDS: usize = 100;
+
+/// How many principals hold each permission in `permission_ids`, keyed by permission id: for
+/// each one, the length [`list_effective_holders`] would return.
+///
+/// For list pages that show a holder count per row, in one call instead of one
+/// [`list_effective_holders`] per permission. The Super User group is read once per call.
+///
+/// Every read runs on `v`; nothing switches to System.
+///
+/// # Who may call it
+///
+/// Anyone signed in. Each permission is counted only for its owners (through its owners group)
+/// and Gauge admins; an id the caller can't list, or that doesn't exist, is left out of the map
+/// instead of failing the call.
+///
+/// # Errors
+///
+/// [`GaugeServiceError::Validation`] for more than [`MAX_HOLDER_COUNT_IDS`] ids, before any
+/// read. Valence failures otherwise.
+pub async fn count_effective_holders(
+    permission_ids: &[String],
+    v: &Valence,
+) -> anyhow::Result<HashMap<String, usize>> {
+    if permission_ids.len() > MAX_HOLDER_COUNT_IDS {
+        return Err(GaugeServiceError::validation(format!(
+            "Ask for at most {MAX_HOLDER_COUNT_IDS} permissions at a time"
+        ))
+        .into());
+    }
+    let is_admin = actor_is_gauge_admin(v).await?;
+    let mut super_users = None;
+    let mut out = HashMap::new();
+    for permission_id in permission_ids {
+        if out.contains_key(permission_id) {
+            continue;
+        }
+        let Some(permission) = get_permission_raw(permission_id, v).await? else {
+            continue;
+        };
+        if !is_admin && !can_edit_permission(&permission, v).await? {
+            continue;
+        }
+        if super_users.is_none() {
+            super_users = Some(super_user_principals(v).await?);
+        }
+        let holders =
+            collect_holders(&permission, super_users.as_deref().unwrap_or_default(), v).await?;
+        let mut count = 0;
+        for (principal, _) in holders.into_values() {
+            if resolve_holder(&principal, v).await?.is_some() {
+                count += 1;
+            }
+        }
+        out.insert(permission_id.clone(), count);
+    }
+    Ok(out)
+}
+
+/// Every principal on `permission`'s grant graph with each path to it: the allow list, the
+/// owners and members of each holding group at any depth, and `super_users`. Not yet filtered
+/// to people; see [`resolve_holder`].
+async fn collect_holders(
+    permission: &Permission,
+    super_users: &[RecordId],
+    v: &Valence,
+) -> anyhow::Result<BTreeMap<(String, String), (RecordId, Vec<AccessPath>)>> {
     let mut holders: BTreeMap<(String, String), (RecordId, Vec<AccessPath>)> = BTreeMap::new();
     let mut add = |principal: &RecordId, path: AccessPath| {
         let entry = holders
@@ -223,52 +317,49 @@ pub async fn list_effective_holders(
         }
     }
 
-    if let Some(super_group) = get_group_raw(SUPER_USER_GROUP_ID, v).await? {
-        let owners = super_group.get_owners_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **reads the Super User group's people**, who pass every check. They are listed as holding it as Super User.")).await?;
-        let members = super_group.get_members_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **reads the Super User group's people**, who pass every check. They are listed as holding it as Super User.")).await?;
-        for principal in owners.iter().chain(&members) {
-            if principal.table() == "permission_user_principal" {
-                add(principal, AccessPath::SuperUser);
-            }
-        }
+    for principal in super_users {
+        add(principal, AccessPath::SuperUser);
     }
+    Ok(holders)
+}
 
-    let since = direct_grant_times(permission_id, v).await?;
-    let mut out = Vec::new();
-    for (principal, paths) in holders.into_values() {
-        if principal.table() == SERVICE_USER_PRINCIPAL_TABLE {
-            let Ok(service_user) = ServiceUserId::parse(principal.id()) else {
-                continue;
-            };
-            if !service_user_is_active(v, &service_user).await? {
-                continue;
-            }
-        }
-        let Some(reference) = principal_ref_from_record(&principal, v).await? else {
-            continue;
+/// The user principals among the Super User group's owners and members, who pass every check.
+async fn super_user_principals(v: &Valence) -> anyhow::Result<Vec<RecordId>> {
+    let Some(super_group) = get_group_raw(SUPER_USER_GROUP_ID, v).await? else {
+        return Ok(Vec::new());
+    };
+    let owners = super_group.get_owners_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **reads the Super User group's people**, who pass every check. They are listed as holding it as Super User.")).await?;
+    let members = super_group.get_members_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **reads the Super User group's people**, who pass every check. They are listed as holding it as Super User.")).await?;
+    Ok(owners
+        .into_iter()
+        .chain(members)
+        .filter(|principal| principal.table() == "permission_user_principal")
+        .collect())
+}
+
+/// `principal` as a holder row shows it, or `None` when it isn't listed: a paused or deleted
+/// service user, a principal that no longer resolves, or anything other than a person or
+/// service user.
+async fn resolve_holder(
+    principal: &RecordId,
+    v: &Valence,
+) -> anyhow::Result<Option<crate::types::PrincipalRefDto>> {
+    if principal.table() == SERVICE_USER_PRINCIPAL_TABLE {
+        let Ok(service_user) = ServiceUserId::parse(principal.id()) else {
+            return Ok(None);
         };
-        if !matches!(
-            reference.kind,
-            PrincipalKind::User | PrincipalKind::ServiceUser
-        ) {
-            continue;
+        if !service_user_is_active(v, &service_user).await? {
+            return Ok(None);
         }
-        out.push(HolderRow {
-            label: reference.label.clone(),
-            kind: reference.kind.clone(),
-            owner_label: reference.owner_label.clone(),
-            since: since.get(&reference.id).copied(),
-            principal: reference,
-            paths,
-        });
     }
-    out.sort_by(|a, b| {
-        a.label
-            .to_lowercase()
-            .cmp(&b.label.to_lowercase())
-            .then_with(|| a.principal.id.cmp(&b.principal.id))
-    });
-    Ok(out)
+    let Some(reference) = principal_ref_from_record(principal, v).await? else {
+        return Ok(None);
+    };
+    Ok(matches!(
+        reference.kind,
+        PrincipalKind::User | PrincipalKind::ServiceUser
+    )
+    .then_some(reference))
 }
 
 /// The permissions a group's members get: those granted to the group, and to every group it is
