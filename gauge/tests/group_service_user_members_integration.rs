@@ -331,7 +331,9 @@ async fn service_user_owner_is_told_about_group_add_and_remove_happy() {
         .await
         .expect("remove service user");
 
-    let notices = access_notices(&w, "alice", "reader-bot").await;
+    // Both notices can share a created_at, so their order isn't fixed.
+    let mut notices = access_notices(&w, "alice", "reader-bot").await;
+    notices.sort();
     assert_eq!(
         notices,
         vec![
