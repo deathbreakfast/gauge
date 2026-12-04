@@ -2,14 +2,18 @@ use chrono::Utc;
 use valence::{Model, RecordId, Valence};
 
 use crate::generated::PermissionGroup;
+use crate::side_effects::permission_request_notifier::{notify_access_change, AccessChange};
 use crate::super_user::{actor_is_super_user, SUPER_USER_GROUP_ID, SUPER_USER_GROUP_NAME};
-use crate::types::{HistoryDiffItemDto, PermissionGroupCreateInput};
+use crate::types::{HistoryDiffItemDto, ManagedStatus, PermissionGroupCreateInput};
+
+use super::membership::may_edit_members;
 
 use super::helpers::{
     canonical_user_id, ensure_group_principal, ensure_user_principal, get_group_principal_raw,
-    get_group_raw, get_user_by_actor_id, group_has_member_principal, group_has_owner_principal,
-    group_has_owner_user, group_principal_id, groups_named, persist_history_entry, record_pk_id,
-    relate_first_owner, require_model_id, require_user_id, require_writer_id, user_id_candidates,
+    get_group_raw, get_user_by_actor_id, get_user_principal_raw, group_has_member_principal,
+    group_has_owner_principal, group_has_owner_user, group_principal_id, groups_named,
+    persist_history_entry, record_pk_id, relate_first_owner, require_model_id, require_user_id,
+    require_writer_id, user_id_candidates, user_principal_id,
 };
 
 /// Which edges the creator gets on a group they create.
@@ -127,6 +131,9 @@ async fn create_group_with(
 
     let now = Utc::now();
     let group = PermissionGroup::new(
+        None,
+        None,
+        None,
         name,
         if input.description.trim().is_empty() {
             None
@@ -168,6 +175,13 @@ async fn create_group_with(
 /// so a group someone else created under the same id first is never taken for the managed
 /// one.
 ///
+/// `managed_by` names the product that manages the group's members (for example `polaron`)
+/// and `external_ref` that product's id for what the group mirrors (a team id). With
+/// `managed_by` set the group starts with `managed_status = active`, and member edits are
+/// refused unless the caller is System, so only the managing product's sync changes members.
+/// Owners can still grant the group permissions and nest it in other groups. `None` creates
+/// an ordinary group. An existing group is returned unchanged, management fields included.
+///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
 /// request that elevated midway.
@@ -175,9 +189,15 @@ async fn create_group_with(
 /// they are a super user.
 ///
 /// ```ignore
-/// let group = service::create_managed_group("team_ops", "Ops", "", Some("alice"), &system).await?;
+/// let group = service::create_managed_group(
+///     "polaron_team_ops", "Ops", "", Some("alice"), Some("polaron"), Some("ops"), &system,
+/// )
+/// .await?;
 /// // Running it again returns the same group and changes nothing.
-/// service::create_managed_group("team_ops", "Ops", "", Some("alice"), &system).await?;
+/// service::create_managed_group(
+///     "polaron_team_ops", "Ops", "", Some("alice"), Some("polaron"), Some("ops"), &system,
+/// )
+/// .await?;
 /// ```
 ///
 /// # Errors
@@ -196,6 +216,8 @@ pub async fn create_managed_group(
     name: &str,
     description: &str,
     owner_user: Option<&str>,
+    managed_by: Option<&str>,
+    external_ref: Option<&str>,
     v: &Valence,
 ) -> anyhow::Result<PermissionGroup> {
     let actor_user_id = require_writer_id(v)?;
@@ -257,7 +279,20 @@ pub async fn create_managed_group(
     }
 
     let now = Utc::now();
+    let managed_by = managed_by
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let managed_status = managed_by
+        .as_ref()
+        .map(|_| ManagedStatus::Active.as_str().to_string());
     let group = PermissionGroup::new(
+        managed_by,
+        external_ref
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+        managed_status,
         name.to_string(),
         if description.trim().is_empty() {
             None
@@ -277,6 +312,132 @@ pub async fn create_managed_group(
     )
     .await?;
     Ok(created)
+}
+
+/// Record the managing product's status for a managed group: `active` or `archived`.
+///
+/// The managing product's sync calls this, for example when a team is archived (after emptying
+/// the group with [`super::clear_group_members`]) or restored. Grants on the group are left
+/// alone. Setting the status the group already has changes nothing. The change is recorded in
+/// the group's history.
+///
+/// System only: the sync starts as System, and nobody else speaks for the managing product.
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError) (via `anyhow`): `NotAuthorized` for any
+/// caller other than System, `NotFound` when the group doesn't exist, `Validation` when the
+/// group isn't managed. Valence failures otherwise.
+pub async fn set_managed_group_status(
+    group_id: &str,
+    status: ManagedStatus,
+    v: &Valence,
+) -> anyhow::Result<()> {
+    crate::actor_guard::refuse_non_system_writer(v, "set_managed_group_status")?;
+    let group = get_group_raw(group_id, v)
+        .await?
+        .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
+    if group.managed_by().is_none() {
+        return Err(super::GaugeServiceError::validation(format!(
+            "Permission group {group_id} is not managed by another product"
+        ))
+        .into());
+    }
+    if group.managed_status().map(String::as_str) == Some(status.as_str()) {
+        return Ok(());
+    }
+    // Field-level history is appended by the PermissionHistoryWriter side effect.
+    group
+        .get_mutable(v, valence::use_!(r"When a **managing product archives or restores a managed permission group** in **Gauge**, we **save the group's managed status** so the group page can show it as archived or active. People who can view the group see that status."))
+        .set_managed_status(status.as_str().to_string())?
+        .set_updated_at(Utc::now())?
+        .commit()
+        .await?;
+    Ok(())
+}
+
+/// Mark an existing group as managed by another product.
+///
+/// [`create_managed_group`] returns an existing group unchanged, so a product that starts
+/// managing groups it made earlier calls this to take them over. It sets `managed_by`,
+/// `external_ref` and, when the group has none, `managed_status = active`. From then on the
+/// group's members come only from that product's sync. Owners, members and grants are left
+/// alone. Each changed field is recorded in the group's history.
+///
+/// Adopting a group the same product already manages under the same `external_ref` returns
+/// it unchanged.
+///
+/// System only, like [`set_managed_group_status`]: the managing product's sync starts as
+/// System, and nobody else speaks for it.
+///
+/// ```ignore
+/// let group = service::adopt_managed_group("polaron.team.ops", "polaron", "ops", &system).await?;
+/// assert_eq!(group.managed_by().map(String::as_str), Some("polaron"));
+/// ```
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError) (via `anyhow`):
+///
+/// - `NotAuthorized`: any caller other than System.
+/// - `Validation`: an empty `managed_by` or `external_ref`, the Super User group, a group
+///   another product manages, or a group this product manages under a different
+///   `external_ref`.
+/// - `NotFound`: no group with that id.
+/// - Valence failures otherwise.
+pub async fn adopt_managed_group(
+    group_id: &str,
+    managed_by: &str,
+    external_ref: &str,
+    v: &Valence,
+) -> anyhow::Result<PermissionGroup> {
+    crate::actor_guard::refuse_non_system_writer(v, "adopt_managed_group")?;
+    let group_id = group_id.trim();
+    let managed_by = managed_by.trim();
+    let external_ref = external_ref.trim();
+    if managed_by.is_empty() || external_ref.is_empty() {
+        return Err(super::GaugeServiceError::validation(
+            "managed_by and external_ref are required to adopt a group",
+        )
+        .into());
+    }
+    if group_id == SUPER_USER_GROUP_ID {
+        return Err(super::GaugeServiceError::validation(
+            "The well-known Super User group can't be managed by another product",
+        )
+        .into());
+    }
+    let group = get_group_raw(group_id, v)
+        .await?
+        .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
+    match group.managed_by().map(String::as_str) {
+        None => {}
+        Some(current) if current == managed_by => {
+            if group.external_ref().map(String::as_str) == Some(external_ref) {
+                return Ok(group);
+            }
+            return Err(super::GaugeServiceError::validation(format!(
+                "Permission group {group_id} is already managed by {managed_by} for another record"
+            ))
+            .into());
+        }
+        Some(current) => {
+            return Err(super::GaugeServiceError::validation(format!(
+                "Permission group {group_id} is already managed by {current}"
+            ))
+            .into());
+        }
+    }
+    let mut builder = group
+        .get_mutable(v, valence::use_!(r"When a **product takes over an existing permission group** in **Gauge**, we **save which product manages it and the product's id for it** so the group's members come from that product from then on. People who can view the group see that it is managed and by which product."))
+        .set_managed_by(managed_by.to_string())?
+        .set_external_ref(external_ref.to_string())?
+        .set_updated_at(Utc::now())?;
+    if group.managed_status().is_none() {
+        builder = builder.set_managed_status(ManagedStatus::Active.as_str().to_string())?;
+    }
+    // Field-level history is appended by the PermissionHistoryWriter side effect.
+    Ok(builder.commit().await?)
 }
 
 /// Update a group's name/description (owner or super-user only) and record history
@@ -407,6 +568,8 @@ pub async fn add_group_owner_user(
 /// Remove `user_id` as an owner of `group_id` (owner or super-user only); fails if
 /// it would remove the group's last owner. Records history.
 ///
+/// An owner may pass their own id to give up ownership while another owner remains.
+///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
 /// request that elevated midway.
@@ -448,9 +611,8 @@ pub async fn remove_group_owner_user(
         .into());
     }
 
-    group
-        .unrelate_from_owner_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **removes a group owner** in **Gauge**, we **delete the owner edge** so that principal no longer counts as an owner for approvals and edits. Operators see the updated owners on the group detail."))
-        .await?;
+    // History first: an owner removing themselves no longer passes the history append
+    // check once their owner edge is gone.
     persist_history_entry(
         v,
         "permission_group",
@@ -464,6 +626,9 @@ pub async fn remove_group_owner_user(
         }],
     )
     .await?;
+    group
+        .unrelate_from_owner_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **removes a group owner** in **Gauge**, we **delete the owner edge** so that principal no longer counts as an owner for approvals and edits. Operators see the updated owners on the group detail."))
+        .await?;
     Ok(())
 }
 
@@ -594,6 +759,9 @@ async fn group_for_owner_edit(
 
 /// Add `user_id` as a member of `group_id` (owner or super-user only) and record history.
 ///
+/// Refused on a managed group (`managed_by` set) unless the caller is System; its members come
+/// from the product that manages it.
+///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
 /// request that elevated midway.
@@ -608,11 +776,10 @@ pub async fn add_group_member_user(
     let group = get_group_raw(group_id, system)
         .await?
         .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
-    if !group_has_owner_user(&group, &actor_candidates, system).await?
-        && !actor_is_super_user(v).await?
-    {
+    if !may_edit_members(&group, &actor_candidates, v).await? {
         return Err(super::GaugeServiceError::not_authorized("edit group membership").into());
     }
+    super::membership::refuse_managed_member_edit(&group, v)?;
 
     let principal = ensure_user_principal(user_id, system).await?;
     let principal_id = require_model_id(principal.id(), "principal")?;
@@ -635,10 +802,14 @@ pub async fn add_group_member_user(
         }],
     )
     .await?;
+    notify_access_change(v, AccessChange::user_added(&group, user_id)).await;
     Ok(())
 }
 
 /// Remove `user_id` as a member of `group_id` (owner or super-user only) and record history.
+///
+/// Refused on a managed group (`managed_by` set) unless the caller is System; its members come
+/// from the product that manages it.
 ///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
@@ -654,11 +825,10 @@ pub async fn remove_group_member_user(
     let group = get_group_raw(group_id, system)
         .await?
         .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
-    if !group_has_owner_user(&group, &actor_candidates, system).await?
-        && !actor_is_super_user(v).await?
-    {
+    if !may_edit_members(&group, &actor_candidates, v).await? {
         return Err(super::GaugeServiceError::not_authorized("edit group membership").into());
     }
+    super::membership::refuse_managed_member_edit(&group, v)?;
 
     let principal = ensure_user_principal(user_id, system).await?;
     let principal_id = require_model_id(principal.id(), "principal")?;
@@ -681,11 +851,70 @@ pub async fn remove_group_member_user(
         }],
     )
     .await?;
+    notify_access_change(v, AccessChange::user_removed(&group, user_id)).await;
+    Ok(())
+}
+
+/// Remove the signed-in user from `group_id`'s members, so any member can leave a group
+/// without owner rights. Records history.
+///
+/// Only the caller's own direct member edge is touched; leaving a group the caller isn't a
+/// direct member of changes nothing. Refused on a managed group (`managed_by` set): its
+/// members come from the product that manages it, so the caller leaves there. Owners give up
+/// ownership with [`remove_group_owner_user`] on their own id.
+///
+/// # Errors
+///
+/// An actor without a user id (anonymous, service users, System), a missing group, a managed
+/// group ([`GaugeServiceError::Validation`](super::GaugeServiceError)), or a failed history
+/// or edge write.
+pub async fn leave_group(group_id: &str, v: &Valence) -> anyhow::Result<()> {
+    let actor_user_id = require_user_id(v)?;
+    let group = get_group_raw(group_id, v)
+        .await?
+        .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
+    // A managed group's members come from its product's sync; leave there instead.
+    super::membership::refuse_managed_member_edit(&group, v)?;
+    let Some(principal) = get_user_principal_raw(&user_principal_id(&actor_user_id), v).await?
+    else {
+        return Ok(());
+    };
+    let principal_id = require_model_id(principal.id(), "principal")?;
+    if !group_has_member_principal(&group, &principal_id, v).await? {
+        return Ok(());
+    }
+    // History first: the append check accepts a self-removal row only while the caller's
+    // edge still exists.
+    persist_history_entry(
+        v,
+        "permission_group",
+        group_id.to_string(),
+        "remove_member_user",
+        Some(actor_user_id.clone()),
+        vec![HistoryDiffItemDto {
+            field: "member_users".to_string(),
+            old_value: serde_json::Value::String(actor_user_id),
+            new_value: serde_json::Value::Null,
+        }],
+    )
+    .await?;
+    // The group's Update policy can't see which edge is removed, so it only admits owners.
+    // The caller's own edge was checked above; remove it as the caller (no System).
+    v.unrelate_edge(
+        "permission_group_member_principal",
+        &RecordId::new("permission_group", group_id),
+        &principal_id,
+        valence::use_!(r"When a member **leaves a permission group** in **Gauge**, we **delete their own member edge** so they no longer inherit through this group. Owners see the updated members on the group detail."),
+    )
+    .await?;
     Ok(())
 }
 
 /// Add `child_group_id` as a nested member group of `group_id` (owner or super-user
 /// only); fails if `group_id == child_group_id`. Records history.
+///
+/// Refused on a managed group (`managed_by` set) unless the caller is System; its members come
+/// from the product that manages it.
 ///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
@@ -707,11 +936,10 @@ pub async fn add_group_member_group(
     let group = get_group_raw(group_id, system)
         .await?
         .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
-    if !group_has_owner_user(&group, &actor_candidates, system).await?
-        && !actor_is_super_user(v).await?
-    {
+    if !may_edit_members(&group, &actor_candidates, v).await? {
         return Err(super::GaugeServiceError::not_authorized("edit group membership").into());
     }
+    super::membership::refuse_managed_member_edit(&group, v)?;
     if group_id == child_group_id {
         return Err(
             super::GaugeServiceError::validation("Group cannot be a member of itself").into(),
@@ -745,6 +973,9 @@ pub async fn add_group_member_group(
 /// Remove `child_group_id` as a nested member group of `group_id` (owner or
 /// super-user only). Records history.
 ///
+/// Refused on a managed group (`managed_by` set) unless the caller is System; its members come
+/// from the product that manages it.
+///
 /// [`valence::Actor::System`] is allowed and counts as a super user (history records the actor
 /// as `system`). Use it only from a job that starts as System (boot, Chronon), never from a
 /// request that elevated midway.
@@ -765,11 +996,10 @@ pub async fn remove_group_member_group(
     let group = get_group_raw(group_id, system)
         .await?
         .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
-    if !group_has_owner_user(&group, &actor_candidates, system).await?
-        && !actor_is_super_user(v).await?
-    {
+    if !may_edit_members(&group, &actor_candidates, v).await? {
         return Err(super::GaugeServiceError::not_authorized("edit group membership").into());
     }
+    super::membership::refuse_managed_member_edit(&group, v)?;
 
     let principal = ensure_group_principal(child_group_id, system).await?;
     let principal_id = require_model_id(principal.id(), "principal")?;

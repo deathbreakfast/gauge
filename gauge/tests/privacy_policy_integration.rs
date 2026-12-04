@@ -36,6 +36,7 @@ async fn seed_permission_owned_by_group(
         PermissionDomain::new(
             false,
             None,
+            false,
             "Privacy Policy Domain".to_string(),
             Some("domain for privacy policy tests".to_string()),
             Utc::now(),
@@ -47,9 +48,10 @@ async fn seed_permission_owned_by_group(
     .await?;
     let now = Utc::now();
     let permission = Permission::new(
-        valence::RecordId::new("user", "owner_u1"),
+        Some(valence::RecordId::new("user", "owner_u1")),
         valence::RecordId::new("permission_group", owners_group_id),
         domain.id().expect("domain id exists").clone(),
+        None,
         format!("perm-{permission_id}"),
         Some("permission for privacy tests".to_string()),
         now,
@@ -66,6 +68,7 @@ async fn seed_permission_history_on_permission(
     actor_user: &str,
 ) -> anyhow::Result<()> {
     let history = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", permission_id),
         "description".to_string(),
         "old".to_string(),
@@ -84,6 +87,7 @@ async fn seed_permission_history_on_group(
     actor_user: &str,
 ) -> anyhow::Result<()> {
     let history = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission_group", group_id),
         "description".to_string(),
         "old".to_string(),
@@ -279,6 +283,7 @@ async fn permission_create_allowed_for_authenticated_and_denied_for_anonymous() 
         PermissionDomain::new(
             false,
             None,
+            false,
             "Privacy Policy Domain".to_string(),
             Some("domain for privacy policy tests".to_string()),
             Utc::now(),
@@ -293,6 +298,9 @@ async fn permission_create_allowed_for_authenticated_and_denied_for_anonymous() 
     let anonymous_v = system.with_actor(Actor::Anonymous);
 
     let create_group = PermissionGroup::new(
+        None,
+        None,
+        None,
         "created-by-auth-user".to_string(),
         Some("created through authenticated actor".to_string()),
         Utc::now(),
@@ -302,9 +310,10 @@ async fn permission_create_allowed_for_authenticated_and_denied_for_anonymous() 
     assert_eq!(group_created.name(), "created-by-auth-user");
 
     let permission = Permission::new(
-        valence::RecordId::new("user", owner_user),
+        Some(valence::RecordId::new("user", owner_user)),
         valence::RecordId::new("permission_group", group_id),
         valence::RecordId::new("permission_domain", "domain_policy"),
+        None,
         "perm-create-auth".to_string(),
         Some("auth create".to_string()),
         Utc::now(),
@@ -314,9 +323,10 @@ async fn permission_create_allowed_for_authenticated_and_denied_for_anonymous() 
     assert_eq!(permission_created.name(), "perm-create-auth");
 
     let permission_anon = Permission::new(
-        valence::RecordId::new("user", owner_user),
+        Some(valence::RecordId::new("user", owner_user)),
         valence::RecordId::new("permission_group", group_id),
         valence::RecordId::new("permission_domain", "domain_policy"),
+        None,
         "perm-create-anon".to_string(),
         Some("anon create".to_string()),
         Utc::now(),
@@ -511,12 +521,11 @@ async fn permission_request_update_maintainer_only_tm_sec_05() -> anyhow::Result
         .await
         .expect("TM-SEC-05 target maintainer Valence update");
 
-    assert_privacy_denied(
-        PrivacyEvaluator::check_entity_access(schema, PrivacyOperation::Update, &raw, &outsider_v)
-            .await
-            .expect_err("requestor update"),
-        "requestor is not REQUEST_TARGET_MAINTAINER",
-    );
+    // The requester may update their own pending request (withdraw it); the commit below shows
+    // they still can't record a decision.
+    PrivacyEvaluator::check_entity_access(schema, PrivacyOperation::Update, &raw, &outsider_v)
+        .await
+        .expect("requester may withdraw a pending request");
 
     let loaded = gauge::generated::PermissionRequest::get(&request.id, &system, valence::use_!(r"**Test:** Fixture **Permission Request** load for `tests` so the suite can arrange and assert persistence behavior. CI and developers running the suite only."))
         .await?
@@ -643,6 +652,7 @@ async fn permission_history_create_owner_happy_outsider_forge_denied_sad() -> an
     let outsider_v = user_ctx(&system, outsider_user);
 
     let owner_row = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", "perm_hist_forge_1"),
         "note".to_string(),
         String::new(),
@@ -655,6 +665,7 @@ async fn permission_history_create_owner_happy_outsider_forge_denied_sad() -> an
         .expect("owner may create permission_history via defer→parent Update");
 
     let forged = PermissionHistory::new(
+        None,
         valence::RecordId::new("permission", "perm_hist_forge_1"),
         "forged_field".to_string(),
         String::new(),

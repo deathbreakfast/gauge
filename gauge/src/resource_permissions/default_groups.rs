@@ -40,6 +40,9 @@ async fn ensure_standalone_group(
     }
     let now = Utc::now();
     let group = PermissionGroup::new(
+        None,
+        None,
+        None,
         display_name.to_string(),
         Some(description.to_string()),
         now,
@@ -53,7 +56,7 @@ async fn ensure_standalone_group(
     Ok(())
 }
 
-async fn ensure_group_principal(
+pub(super) async fn ensure_group_principal(
     system: &Valence,
     group_id: &str,
 ) -> Result<PermissionGroupPrincipal, ResourcePermissionError> {
@@ -232,6 +235,7 @@ async fn ensure_coarse_create_permission(
         let domain = PermissionDomain::new(
             false,
             None,
+            false,
             spec.domain_name.to_string(),
             Some(spec.domain_description.to_string()),
             now,
@@ -265,9 +269,10 @@ async fn ensure_coarse_create_permission(
 
     let now = Utc::now();
     let permission = Permission::new(
-        RecordId::new("user", "system"),
+        Some(RecordId::new("user", "system")),
         RecordId::new("permission_group", spec.owners_group_id),
         RecordId::new("permission_domain", spec.domain_id),
+        None,
         spec.permission_name.to_string(),
         Some(spec.permission_description.to_string()),
         now,

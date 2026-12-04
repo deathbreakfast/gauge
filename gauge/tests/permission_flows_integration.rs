@@ -5,11 +5,15 @@
 mod common;
 
 use common::{record_pk_id, seed_user, test_valence};
+use gauge::generated::{Permission, PermissionRequest, PermissionUserPrincipal};
 use gauge::service;
 use gauge::types::{
     PermissionCreateInput, PermissionDomainCreateInput, PermissionGroupCreateInput,
+    PermissionRequestCreateInput, PermissionRequestDecision, PermissionRequestDecisionInput,
+    PermissionRequestTargetKind,
 };
-use valence::Actor;
+use valence::deletion::dag::DeletionDag;
+use valence::{Actor, Model};
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -57,6 +61,7 @@ async fn create_and_mutate_permission_flows_happy_path() {
 
     let permission = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "CanDeploy".to_string(),
             description: "Allow deployments".to_string(),
             owners_group_id: group_id.clone(),
@@ -192,6 +197,7 @@ async fn duplicate_permission_and_group_names_are_rejected_sad() {
 
     let first_permission = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "Unique Permission Name".to_string(),
             description: String::new(),
             owners_group_id: owners_group_id.clone(),
@@ -204,6 +210,7 @@ async fn duplicate_permission_and_group_names_are_rejected_sad() {
 
     let duplicate_permission = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "Unique Permission Name".to_string(),
             description: String::new(),
             owners_group_id,
@@ -309,6 +316,7 @@ mod owner_only_and_clear {
         .expect("domain");
         let perm = service::create_permission(
             PermissionCreateInput {
+                display_name: String::new(),
                 name: "OwnerOnlyPerm".to_string(),
                 description: String::new(),
                 owners_group_id: record_pk_id(perm_owners.id()),
@@ -547,4 +555,227 @@ mod owner_only_and_clear {
 
 async fn super_user_seed(system: &valence::Valence, user: &str) {
     common::seed_super_user_group_with_member(system, user).await;
+}
+
+/// A user who created a permission and holds a user principal can be erased: the permission
+/// stays with its owners group and loses its creator, and the principal row goes with the user.
+#[tokio::test]
+async fn user_erase_clears_creator_and_removes_user_principal() {
+    let system = test_valence(Actor::System {
+        operation: "permission_test_setup".to_string(),
+    })
+    .await;
+    seed_user("erase_u1", "erase@example.com", &system).await;
+    let user_ctx = system.with_actor(Actor::User {
+        user_id: "erase_u1".to_string(),
+    });
+
+    let group = service::create_group(
+        PermissionGroupCreateInput {
+            name: "Erase team".to_string(),
+            description: "Owners group".to_string(),
+        },
+        &user_ctx,
+    )
+    .await
+    .expect("create group");
+    let domain = service::create_domain(
+        PermissionDomainCreateInput {
+            name: "Erase domain".to_string(),
+            description: "erase permissions".to_string(),
+        },
+        &user_ctx,
+    )
+    .await
+    .expect("create domain");
+    let permission = service::create_permission(
+        PermissionCreateInput {
+            display_name: String::new(),
+            name: "CanErase".to_string(),
+            description: String::new(),
+            owners_group_id: record_pk_id(group.id()),
+            domain_id: record_pk_id(domain.id()),
+        },
+        &user_ctx,
+    )
+    .await
+    .expect("create permission");
+    let permission_id = record_pk_id(permission.id());
+    service::grant_permission_to_user(&permission_id, "erase_u1", &user_ctx)
+        .await
+        .expect("grant to creator");
+    assert!(
+        PermissionUserPrincipal::get("user:erase_u1", &system, valence::use_!(r"**Test:** Check the **user principal** exists before the user is erased in `permission_flows_integration`. CI and developers running the suite only."))
+            .await
+            .expect("read principal")
+            .is_some(),
+        "the grant should create the user principal"
+    );
+
+    // Only Gauge's edges are under test here; Lepton's own `account.user` Restrict is cleared
+    // by Lepton's erase, which removes the account before the user.
+    let dag = DeletionDag::compute("user", "erase_u1", &system)
+        .await
+        .expect("compute user deletion plan");
+    let gauge_blockers: Vec<_> = dag
+        .restrict_violations
+        .iter()
+        .filter(|v| v.blocking_table.starts_with("permission"))
+        .collect();
+    assert!(
+        gauge_blockers.is_empty(),
+        "Gauge rows must not block a user wipe: {gauge_blockers:?}"
+    );
+
+    valence::delete_entity_now("account", "acct_erase_u1", &system)
+        .await
+        .expect("erase the fixture account first, as Lepton's erase does");
+    valence::delete_entity_now("user", "erase_u1", &system)
+        .await
+        .expect("erase user");
+
+    let kept = Permission::get(&permission_id, &system, valence::use_!(r"**Test:** Check the **permission** survives its creator's erasure in `permission_flows_integration`. CI and developers running the suite only."))
+        .await
+        .expect("read permission")
+        .expect("permission survives its creator");
+    assert!(kept.created_by().is_none(), "creator is cleared");
+    assert!(
+        PermissionUserPrincipal::get("user:erase_u1", &system, valence::use_!(r"**Test:** Check the **user principal** is gone after the user is erased in `permission_flows_integration`. CI and developers running the suite only."))
+            .await
+            .expect("read principal")
+            .is_none(),
+        "the user principal goes with the user"
+    );
+}
+
+/// Erasing a requestor removes their pending and decided requests, and erasing a decider keeps
+/// the request they decided with no approver. Neither is blocked by a Gauge restrict edge.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn user_erase_removes_requests_and_clears_decider() {
+    let system = test_valence(Actor::System {
+        operation: "permission_test_setup".to_string(),
+    })
+    .await;
+    for (id, email) in [
+        ("rq_owner", "rq_owner@example.com"),
+        ("rq_req1", "rq_req1@example.com"),
+        ("rq_req2", "rq_req2@example.com"),
+        ("rq_decider", "rq_decider@example.com"),
+    ] {
+        seed_user(id, email, &system).await;
+    }
+    super_user_seed(&system, "rq_decider").await;
+    let ctx = |id: &str| {
+        system.with_actor(Actor::User {
+            user_id: id.to_string(),
+        })
+    };
+    let owner_ctx = ctx("rq_owner");
+
+    let group = service::create_group(
+        PermissionGroupCreateInput {
+            name: "Request erase team".to_string(),
+            description: "Owners group".to_string(),
+        },
+        &owner_ctx,
+    )
+    .await
+    .expect("create group");
+    let domain = service::create_domain(
+        PermissionDomainCreateInput {
+            name: "Request erase domain".to_string(),
+            description: "request erase permissions".to_string(),
+        },
+        &owner_ctx,
+    )
+    .await
+    .expect("create domain");
+    let mut permission_ids = Vec::new();
+    for name in ["CanEraseOne", "CanEraseTwo"] {
+        let permission = service::create_permission(
+            PermissionCreateInput {
+                display_name: String::new(),
+                name: name.to_string(),
+                description: String::new(),
+                owners_group_id: record_pk_id(group.id()),
+                domain_id: record_pk_id(domain.id()),
+            },
+            &owner_ctx,
+        )
+        .await
+        .expect("create permission");
+        permission_ids.push(record_pk_id(permission.id()));
+    }
+
+    let request = |target_id: String, user: &str| {
+        let user_ctx = ctx(user);
+        async move {
+            service::create_permission_request(
+                PermissionRequestCreateInput {
+                    target_kind: PermissionRequestTargetKind::Permission,
+                    target_id,
+                    reason: "Need access".to_string(),
+                    on_behalf_of: None,
+                },
+                &user_ctx,
+            )
+            .await
+            .expect("create request")
+        }
+    };
+    // rq_req1 has one pending and one approved request; rq_req2 has one the decider approved.
+    let pending = request(permission_ids[0].clone(), "rq_req1").await;
+    let approved = request(permission_ids[1].clone(), "rq_req1").await;
+    let decided_by_other = request(permission_ids[0].clone(), "rq_req2").await;
+    for id in [&approved.id, &decided_by_other.id] {
+        service::decide_permission_request(
+            PermissionRequestDecisionInput {
+                request_id: id.clone(),
+                decision: PermissionRequestDecision::Approve,
+            },
+            &ctx("rq_decider"),
+        )
+        .await
+        .expect("approve request");
+    }
+
+    for user in ["rq_req1", "rq_decider"] {
+        let dag = DeletionDag::compute("user", user, &system)
+            .await
+            .expect("compute user deletion plan");
+        let gauge_blockers: Vec<_> = dag
+            .restrict_violations
+            .iter()
+            .filter(|v| v.blocking_table.starts_with("permission"))
+            .collect();
+        assert!(
+            gauge_blockers.is_empty(),
+            "requests must not block a wipe of {user}: {gauge_blockers:?}"
+        );
+    }
+
+    for user in ["rq_req1", "rq_decider"] {
+        valence::delete_entity_now("account", &format!("acct_{user}"), &system)
+            .await
+            .expect("erase the fixture account first, as Lepton's erase does");
+        valence::delete_entity_now("user", user, &system)
+            .await
+            .expect("erase user");
+    }
+
+    for gone in [&pending.id, &approved.id] {
+        assert!(
+            PermissionRequest::get(gone, &system, valence::use_!(r"**Test:** Check a requestor's **request** goes with the requestor in `permission_flows_integration`. CI and developers running the suite only."))
+                .await
+                .expect("read request")
+                .is_none(),
+            "request {gone} goes with its requestor"
+        );
+    }
+    let kept = PermissionRequest::get(&decided_by_other.id, &system, valence::use_!(r"**Test:** Check a **request** survives its decider's erasure in `permission_flows_integration`. CI and developers running the suite only."))
+        .await
+        .expect("read request")
+        .expect("request survives its decider");
+    assert!(kept.approver().is_none(), "approver is cleared");
 }

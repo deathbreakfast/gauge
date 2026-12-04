@@ -111,6 +111,8 @@ pub const PERMISSION_OWNER_RECURSIVE: PermissionOwnerRecursive = PermissionOwner
 pub const DOMAIN_OWNER_RECURSIVE: DomainOwnerRecursive = DomainOwnerRecursive;
 /// Shared [`RequestTargetMaintainer`] instance for permission-request decide updates.
 pub const REQUEST_TARGET_MAINTAINER: RequestTargetMaintainer = RequestTargetMaintainer;
+/// Shared [`RequestRequesterWithdraw`] instance for withdrawing your own pending request.
+pub const REQUEST_REQUESTER_WITHDRAW: RequestRequesterWithdraw = RequestRequesterWithdraw;
 /// Shared [`SuperUserGroupMember`] instance for use in schema `privacy_policies` declarations.
 pub const SUPER_USER_GROUP_MEMBER: SuperUserGroupMember = SuperUserGroupMember;
 /// Shared [`RequestNamedServiceUserPrincipal`] instance for the service-user principal read policy.
@@ -120,17 +122,20 @@ pub const REQUEST_NAMED_SERVICE_USER_PRINCIPAL: RequestNamedServiceUserPrincipal
 /// Shared [`HistoryAppend`] instance for the permission-history create policy.
 pub const HISTORY_APPEND: HistoryAppend = HistoryAppend;
 
-/// How long after a group is created its `created` history entry is still accepted without
-/// an owner edge.
+/// How long after a group or domain is created its `created` history entry is still accepted
+/// without an owner edge.
 const NEW_GROUP_HISTORY_WINDOW: chrono::Duration = chrono::Duration::seconds(30);
 
 /// Allow a history row to be appended when the actor could update its source.
 ///
-/// A group's own `created` entry is also allowed when it is attributed to the actor, the
-/// group has no owner yet and was created within [`NEW_GROUP_HISTORY_WINDOW`].
+/// A group's or domain's own `created` entry is also allowed when it is attributed to the
+/// actor, the record has no owner yet and was created within [`NEW_GROUP_HISTORY_WINDOW`].
 ///
-/// `defer_to_edge` evaluates the source's Update policy, and a group's creation history is
-/// written inside `PermissionGroup::create`, before the creator's owner edge exists. The
+/// A self-removal row is also allowed: the actor dropping their own member, owner or
+/// direct-grant edge, written while that edge still exists (see `self_removal_row`).
+///
+/// `defer_to_edge` evaluates the source's Update policy, and a group's or domain's creation
+/// history is written inside its `create`, before the creator's owner edge exists. The
 /// creator is therefore not yet an owner; the ownerless exception covers that one entry and
 /// closes as soon as the first owner edge is written.
 #[derive(Debug, Clone)]
@@ -143,7 +148,7 @@ impl PolicyEvaluator for HistoryAppend {
     }
 
     fn description(&self) -> Option<&'static str> {
-        Some("Allow history create when the actor can update the source, or logs a new group's creation")
+        Some("Allow history create when the actor can update the source, logs a new group's or domain's creation, or logs the actor leaving")
     }
 
     async fn evaluate(
@@ -163,46 +168,31 @@ impl PolicyEvaluator for HistoryAppend {
         let Some((table, id)) = record.get("source").and_then(target_table_and_id) else {
             return Ok(false);
         };
+        if self_removal_row(record, &table, &id, &actor, v).await? {
+            return Ok(true);
+        }
         let source = serde_json::json!({ "id": format!("{table}:{id}") });
         match table.as_str() {
             "permission_group" => {
                 if group_owner_recursive(PrivacyOperation::Update, &source, &actor, v).await? {
                     return Ok(true);
                 }
-                let candidates = actor_candidates(&actor);
-                let by_actor = record
-                    .get("actor")
-                    .and_then(target_table_and_id)
-                    .is_some_and(|(_, row_actor)| candidates.contains(&row_actor));
-                let creating = by_actor
-                    && record.get("field_name").and_then(|f| f.as_str()) == Some("created");
-                if !creating {
+                if !creation_row_by_actor(record, &actor) {
                     return Ok(false);
                 }
-                let Some(row) = raw_get_json("permission_group", &id, v)
-                    .await
-                    .map_err(|e| {
-                        Error::Privacy(format!("Policy lookup failed for group {id}: {e}"))
-                    })?
-                else {
-                    return Ok(false);
-                };
-                let group: PermissionGroup = serde_json::from_value(row).map_err(|e| {
-                    Error::Privacy(format!("Policy group decode failed for {id}: {e}"))
-                })?;
-                let age = chrono::Utc::now().signed_duration_since(*group.created_at());
-                if age > NEW_GROUP_HISTORY_WINDOW {
-                    return Ok(false);
-                }
-                group_has_no_owner(&group, v).await.map_err(|e| {
-                    Error::Privacy(format!("Policy owner lookup failed for group {id}: {e}"))
-                })
+                new_ownerless_source(&table, &id, v).await
             }
             "permission" => {
                 permission_owner_recursive(PrivacyOperation::Update, &source, &actor, v).await
             }
             "permission_domain" => {
-                domain_owner_recursive(PrivacyOperation::Update, &source, &actor, v).await
+                if domain_owner_recursive(PrivacyOperation::Update, &source, &actor, v).await? {
+                    return Ok(true);
+                }
+                if !creation_row_by_actor(record, &actor) {
+                    return Ok(false);
+                }
+                new_ownerless_source(&table, &id, v).await
             }
             _ => Ok(false),
         }
@@ -211,6 +201,102 @@ impl PolicyEvaluator for HistoryAppend {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// `true` when `record` is a `created` history row attributed to `actor`.
+fn creation_row_by_actor(record: &serde_json::Value, actor: &Actor) -> bool {
+    let candidates = actor_candidates(actor);
+    let by_actor = record
+        .get("actor")
+        .and_then(target_table_and_id)
+        .is_some_and(|(_, row_actor)| candidates.contains(&row_actor));
+    by_actor && record.get("field_name").and_then(|f| f.as_str()) == Some("created")
+}
+
+/// `true` when the group or domain `table:id` was created within [`NEW_GROUP_HISTORY_WINDOW`]
+/// and has no owner edge yet: the window in which its own `created` entry is written.
+async fn new_ownerless_source(table: &str, id: &str, v: &Valence) -> valence::Result<bool> {
+    let Some(row) = raw_get_json(table, id, v)
+        .await
+        .map_err(|e| Error::Privacy(format!("Policy lookup failed for {table}:{id}: {e}")))?
+    else {
+        return Ok(false);
+    };
+    let decode = |e: serde_json::Error| {
+        Error::Privacy(format!("Policy decode failed for {table}:{id}: {e}"))
+    };
+    let owner_lookup = |e: anyhow::Error| {
+        Error::Privacy(format!("Policy owner lookup failed for {table}:{id}: {e}"))
+    };
+    let now = chrono::Utc::now();
+    if table == "permission_domain" {
+        let domain: PermissionDomain = serde_json::from_value(row).map_err(decode)?;
+        if now.signed_duration_since(*domain.created_at()) > NEW_GROUP_HISTORY_WINDOW {
+            return Ok(false);
+        }
+        return domain_has_no_owner(&domain, v).await.map_err(owner_lookup);
+    }
+    let group: PermissionGroup = serde_json::from_value(row).map_err(decode)?;
+    if now.signed_duration_since(*group.created_at()) > NEW_GROUP_HISTORY_WINDOW {
+        return Ok(false);
+    }
+    group_has_no_owner(&group, v).await.map_err(owner_lookup)
+}
+
+/// Edge table behind a self-removal history row, by its source table and `field_name`.
+fn self_removal_edge(table: &str, field: &str) -> Option<&'static str> {
+    match (table, field) {
+        ("permission_group", "member_users") => Some("permission_group_member_principal"),
+        ("permission_group", "owner_users") => Some("permission_group_owner_principal"),
+        ("permission", "granted_users") => Some("permission_allowed_principal"),
+        _ => None,
+    }
+}
+
+/// `true` when `record` logs the actor removing their own member, owner or direct-grant
+/// edge, and that edge still exists. Self-removal writes its history before the edge goes,
+/// so a caller can't log a removal for an edge they never held.
+async fn self_removal_row(
+    record: &serde_json::Value,
+    table: &str,
+    id: &str,
+    actor: &Actor,
+    v: &Valence,
+) -> valence::Result<bool> {
+    let field = record
+        .get("field_name")
+        .and_then(|f| f.as_str())
+        .unwrap_or_default();
+    let Some(edge) = self_removal_edge(table, field) else {
+        return Ok(false);
+    };
+    let candidates = actor_candidates(actor);
+    let removes_actor = record
+        .get("old_value")
+        .and_then(|o| o.as_str())
+        .is_some_and(|old| candidates.iter().any(|c| c == old));
+    let cleared = record
+        .get("new_value")
+        .and_then(|n| n.as_str())
+        .is_some_and(str::is_empty);
+    let by_actor = record
+        .get("actor")
+        .and_then(target_table_and_id)
+        .is_some_and(|(_, row_actor)| candidates.contains(&row_actor));
+    if !(removes_actor && cleared && by_actor) {
+        return Ok(false);
+    }
+    let backend = v
+        .backend_for_table(table)
+        .map_err(|e| Error::Privacy(format!("Policy backend lookup failed for {table}: {e}")))?;
+    let targets = backend
+        .get_edge_targets(&valence::RecordId::new(table, id), edge)
+        .await
+        .map_err(|e| Error::Privacy(format!("Policy edge lookup failed for {table}:{id}: {e}")))?;
+    Ok(candidates.iter().any(|c| {
+        let principal = valence::RecordId::new("permission_user_principal", format!("user:{c}"));
+        targets.contains(&principal)
+    }))
 }
 
 /// Allow permission-request **update** (decide) when the actor maintains the request target.
@@ -249,6 +335,55 @@ impl PolicyEvaluator for RequestTargetMaintainer {
             return Ok(false);
         };
         actor_maintains_target(target, &user_ids, v).await
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Lets a request's requester update it while it is pending or withdrawn, so
+/// [`crate::service::withdraw_request`] runs as the requester's own session.
+///
+/// It refuses a row that reads approved or denied, so the requester can't record a decision.
+/// Approving never grants access by itself either: the grant is a separate write that needs
+/// the target's maintainers.
+#[derive(Debug, Clone, Copy)]
+pub struct RequestRequesterWithdraw;
+
+#[async_trait]
+impl PolicyEvaluator for RequestRequesterWithdraw {
+    fn name(&self) -> &'static str {
+        "perm::REQUEST_REQUESTER_WITHDRAW"
+    }
+
+    fn description(&self) -> Option<&'static str> {
+        Some("Allow the requester to withdraw their own pending request")
+    }
+
+    async fn evaluate(
+        &self,
+        op: PrivacyOperation,
+        record: &serde_json::Value,
+        actor: &dyn ActorContext,
+        _v: &Valence,
+    ) -> valence::Result<bool> {
+        if !matches!(op, PrivacyOperation::Update) {
+            return Ok(false);
+        }
+        let actor = actor_from_context(actor)?;
+        let user_ids = actor_candidates(&actor);
+        if user_ids.is_empty() {
+            return Ok(false);
+        }
+        let status = record.get("status").and_then(serde_json::Value::as_str);
+        if !matches!(status, Some("PENDING" | "WITHDRAWN")) {
+            return Ok(false);
+        }
+        let Some((table, id)) = record.get("requestor").and_then(target_table_and_id) else {
+            return Ok(false);
+        };
+        Ok(table == "user" && user_ids.iter().any(|candidate| candidate == &id))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -619,6 +754,13 @@ async fn group_owner_recursive(
 async fn group_has_no_owner(group: &PermissionGroup, v: &Valence) -> anyhow::Result<bool> {
     let owners = group
         .get_owners_record_ids(v, valence::use_!(r"When **Gauge** checks whether a **new permission group has an owner yet**, we **follow its owner edges** so only the creator's first history entry is accepted. Nobody sees this check; it only allows or denies the write."))
+        .await?;
+    Ok(owners.is_empty())
+}
+
+async fn domain_has_no_owner(domain: &PermissionDomain, v: &Valence) -> anyhow::Result<bool> {
+    let owners = domain
+        .get_owners_record_ids(v, valence::use_!(r"When **Gauge** checks whether a **new permission domain has an owner yet**, we **follow its owner edges** so only the creator's first history entry is accepted. Nobody sees this check; it only allows or denies the write."))
         .await?;
     Ok(owners.is_empty())
 }

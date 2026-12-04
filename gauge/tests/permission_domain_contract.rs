@@ -77,6 +77,7 @@ async fn seed_permission_world(permission_name: &str) -> SeededPermission {
 
     let permission = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: permission_name.to_string(),
             description: "contract permission".to_string(),
             owners_group_id: group_id.clone(),
@@ -252,6 +253,7 @@ async fn domain_resource_scoped_rejects_human_mutate_sad() {
     let scoped = PermissionDomain::new(
         true,
         Some("res-1".to_string()),
+        false,
         "ScopedDomain".to_string(),
         Some("bundle plumbing".to_string()),
         Utc::now(),
@@ -463,15 +465,9 @@ async fn permission_workflow_domain_grant_request_review_happy_path() {
         .expect("review queue");
     assert!(review.iter().any(|r| r.id == request.id));
 
-    let denied = service::decide_permission_request(
-        PermissionRequestDecisionInput {
-            request_id: request.id.clone(),
-            decision: PermissionRequestDecision::Deny,
-        },
-        &world.owner_ctx,
-    )
-    .await
-    .expect("deny");
+    let denied = service::deny_request(&request.id, "Not this quarter", &world.owner_ctx)
+        .await
+        .expect("deny");
     assert_eq!(
         denied.status,
         PermissionRequestStatusDto::Denied,
@@ -589,6 +585,7 @@ async fn duplicate_permission_and_group_names_rejected_sad() {
     let world = seed_permission_world("Unique Permission Name").await;
     let dup_perm = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "Unique Permission Name".to_string(),
             description: String::new(),
             owners_group_id: world.group_id,
@@ -623,6 +620,7 @@ async fn create_permission_missing_domain_rejected_sad() {
 
     let err = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "NeedsDomain".to_string(),
             description: String::new(),
             owners_group_id: record_pk_id(group.id()),
@@ -979,6 +977,7 @@ async fn get_permission_request_detail_unauthorized_viewer_sad() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // two group fixtures built in full, then the assertions
 async fn duplicate_named_super_user_group_does_not_grant_privilege_sad() {
     use chrono::Utc;
     use gauge::super_user::{actor_is_super_user, SUPER_USER_GROUP_ID, SUPER_USER_GROUP_NAME};
@@ -993,6 +992,9 @@ async fn duplicate_named_super_user_group_does_not_grant_privilege_sad() {
     seed_user("attacker", "attacker@example.com", &system).await;
 
     let super_group = gauge::generated::PermissionGroup::new(
+        None,
+        None,
+        None,
         SUPER_USER_GROUP_NAME.to_string(),
         Some("super users".to_string()),
         Utc::now(),
@@ -1030,6 +1032,9 @@ async fn duplicate_named_super_user_group_does_not_grant_privilege_sad() {
         .expect("relate legit member");
 
     let fake = gauge::generated::PermissionGroup::new(
+        None,
+        None,
+        None,
         SUPER_USER_GROUP_NAME.to_string(),
         Some("imposter".to_string()),
         Utc::now(),
@@ -1091,6 +1096,7 @@ async fn create_permission_arbitrary_owners_group_rejected_sad() {
 
     let err = service::create_permission(
         PermissionCreateInput {
+            display_name: String::new(),
             name: "HijackedOwners".to_string(),
             description: "nope".to_string(),
             owners_group_id: world.group_id.clone(),
@@ -1280,6 +1286,7 @@ async fn authenticated_user_cannot_mutate_domain_via_valence_sad() {
     let hijacked = PermissionDomain::new(
         false,
         None,
+        false,
         "Hijacked".to_string(),
         Some("blocked".to_string()),
         Utc::now(),
@@ -1549,15 +1556,9 @@ async fn group_request_deny_does_not_add_member_sad() {
     .await
     .expect("create group request");
 
-    let decided = service::decide_permission_request(
-        PermissionRequestDecisionInput {
-            request_id: created.id.clone(),
-            decision: PermissionRequestDecision::Deny,
-        },
-        &world.owner_ctx,
-    )
-    .await
-    .expect("deny");
+    let decided = service::deny_request(&created.id, "Not this quarter", &world.owner_ctx)
+        .await
+        .expect("deny");
     assert_eq!(decided.status, PermissionRequestStatusDto::Denied);
 
     let detail = service::get_group_detail(&target_id, &world.owner_ctx)

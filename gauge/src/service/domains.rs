@@ -3,13 +3,16 @@ use valence::{Model, Valence};
 
 use crate::generated::PermissionDomain;
 use crate::super_user::actor_is_super_user;
-use crate::types::{PermissionDomainCreateInput, PermissionDomainDetailDto, PrincipalKind};
+use crate::types::{
+    HistoryDiffItemDto, PermissionDomainCreateInput, PermissionDomainDetailDto, PrincipalKind,
+};
 
 use super::access::can_edit_domain;
 use super::helpers::{
     domain_has_owner_user, ensure_user_principal, get_domain_raw, get_user_by_actor_id,
-    principal_ref_from_record, raw_table_rows, record_pk_id, redact_user_principal_label,
-    relate_first_owner, require_model_id, require_user_id, user_id_candidates,
+    persist_history_entry, principal_ref_from_record, raw_table_rows, record_pk_id,
+    redact_user_principal_label, relate_first_owner, require_model_id, require_user_id,
+    user_id_candidates,
 };
 
 fn domain_to_list_detail(domain: &PermissionDomain) -> PermissionDomainDetailDto {
@@ -33,6 +36,7 @@ pub async fn create_domain(
     let domain = PermissionDomain::new(
         false,
         None,
+        false,
         input.name,
         if input.description.trim().is_empty() {
             None
@@ -120,13 +124,7 @@ pub async fn delete_domain(id: &str, v: &Valence) -> anyhow::Result<()> {
     if !can_edit_domain(&existing, v).await? {
         return Err(super::GaugeServiceError::not_authorized("delete domain").into());
     }
-    PermissionDomain::delete(
-        id,
-        v,
-        valence::use_!(r"When an operator **deletes a permission domain** in **Gauge**, we **remove the domain row** so it no longer appears in the taxonomy catalog. Operators use this path from the domain detail page."),
-    )
-    .await?;
-    Ok(())
+    crate::side_effects::history_logger::delete_history_source("permission_domain", id, v).await
 }
 
 /// Add `user_id` as an owner of `domain_id` (owner or Super User only).
@@ -135,7 +133,7 @@ pub async fn add_domain_owner_user(
     user_id: &str,
     v: &Valence,
 ) -> anyhow::Result<()> {
-    let _actor_user_id = require_user_id(v)?;
+    let actor_user_id = require_user_id(v)?;
     let system = v;
     let domain = get_domain_raw(domain_id, system)
         .await?
@@ -154,7 +152,19 @@ pub async fn add_domain_owner_user(
     domain
         .relate_to_owner_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **adds a domain owner** in **Gauge**, we **write the owner edge** from the permission domain to that principal so later checks know who can rename and delete it. Operators see the updated owners on the domain detail."))
         .await?;
-    Ok(())
+    persist_history_entry(
+        v,
+        "permission_domain",
+        domain_id.to_string(),
+        "add_owner_user",
+        Some(actor_user_id),
+        vec![HistoryDiffItemDto {
+            field: "owner_users".to_string(),
+            old_value: serde_json::Value::Null,
+            new_value: serde_json::Value::String(user_id.to_string()),
+        }],
+    )
+    .await
 }
 
 /// Remove `user_id` as an owner of `domain_id`; fails if it would remove the last owner.
@@ -199,6 +209,23 @@ pub async fn remove_domain_owner_user(
         .into());
     }
 
+    // Logged while the edge still exists, so an owner removing themselves passes the history
+    // append check.
+    if target_is_owner {
+        persist_history_entry(
+            v,
+            "permission_domain",
+            domain_id.to_string(),
+            "remove_owner_user",
+            Some(actor_user_id.clone()),
+            vec![HistoryDiffItemDto {
+                field: "owner_users".to_string(),
+                old_value: serde_json::Value::String(user_id.to_string()),
+                new_value: serde_json::Value::Null,
+            }],
+        )
+        .await?;
+    }
     domain
         .unrelate_from_owner_record(&require_model_id(principal.id(), "principal")?, system, valence::use_!(r"When an operator **removes a domain owner** in **Gauge**, we **delete the owner edge** so that principal no longer counts as an owner for renames and deletes. Operators see the updated owners on the domain detail."))
         .await?;

@@ -5,7 +5,7 @@ valence_schema! {
     PermissionHistory {
         repository: "https://github.com/unified-field-dev/gauge",
         table: "permission_history",
-        version: "0.2.3",
+        version: "0.2.4",
         database: crate::embedded_surreal::DEFAULT_STORAGE,
         description: "Append-only RecordHistory rows for permission and permission-group mutations",
 
@@ -22,6 +22,13 @@ valence_schema! {
             delete: { defer_to_edge: "source" },
         },
 
-        fields: [],
+        fields: [
+            // What the person wrote in "Note for the activity log" when they made the change.
+            note: {
+                r#type: FieldType::String,
+                required: false,
+                validations: [Validator::MaxLength(2000)],
+            },
+        ],
     }
 }

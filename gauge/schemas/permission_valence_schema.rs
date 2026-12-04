@@ -8,7 +8,7 @@ valence_schema! {
     Permission {
         repository: "https://github.com/unified-field-dev/gauge",
         table: "permission",
-        version: "0.1.1",
+        version: "0.1.3",
         database: crate::embedded_surreal::DEFAULT_STORAGE,
         description: "Permission object defining allow-list principals and owners group",
 
@@ -40,9 +40,10 @@ valence_schema! {
                 primary_key: true,
                 required: true,
             },
+            // Optional so a user wipe clears it instead of being blocked by it.
             created_by: {
                 r#type: FieldType::Record("user"),
-                required: true,
+                required: false,
             },
             owners_group: {
                 r#type: FieldType::Record("permission_group"),
@@ -52,14 +53,20 @@ valence_schema! {
                 r#type: FieldType::Record("permission_domain"),
                 required: true,
             },
+            // The name people read. `name` (the trait field) stays the key code checks and
+            // never changes after create; rows written before this field read as their key.
+            display_name: {
+                r#type: FieldType::String,
+                required: false,
+            },
         ],
 
         connections: [
             created_by: {
                 table: "user",
                 cardinality: HasOne,
-                required: true,
-                on_delete: Restrict,
+                required: false,
+                on_delete: SetNull,
                 model: "lepton::generated::User",
             },
             owners_group: {

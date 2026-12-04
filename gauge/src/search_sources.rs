@@ -109,24 +109,14 @@ impl uf_search_core::SearchSourceProvider for PermissionGroupSearchSource {
         max_results: u32,
     ) -> uf_search_core::SearchSourceFuture<'a> {
         Box::pin(async move {
-            // InMemory backends only apply equality WHERE clauses; filter Contains
-            // in-process so pickers work across mem/sqlite/surreal.
-            let groups = crate::generated::PermissionGroup::query(v, valence::use_!(r"In **Gauge permissions**, we **list Permission Group** so the product can show or process the matching set for this workflow. Callers allowed for **Gauge permissions** use the list; it is not a public dump of every field to anonymous visitors."))
-                .limit(max_results.saturating_mul(20).max(50))
-                .await?;
-            let query_lower = query_text.to_lowercase();
+            // Sorted by name and matched ignoring case over every readable group;
+            // see `service::matching_groups` for why this isn't a query filter.
+            let groups =
+                crate::service::matching_groups(v, Some(query_text), Some(max_results as usize))
+                    .await
+                    .map_err(|e| uf_search_core::SearchSourceError::msg(format!("{e:#}")))?;
             let out = groups
                 .into_iter()
-                .filter(|group| {
-                    if query_lower.is_empty() {
-                        return true;
-                    }
-                    group.name().to_lowercase().contains(&query_lower)
-                        || group
-                            .description()
-                            .is_some_and(|d| d.to_lowercase().contains(&query_lower))
-                })
-                .take(max_results as usize)
                 .map(|group| uf_search_core::SearchSourceItem {
                     source_id: PermissionSearchSourceId::PermissionGroup
                         .as_str()
