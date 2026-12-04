@@ -43,6 +43,7 @@ mod holders;
 mod membership;
 mod people;
 mod permissions;
+pub(crate) use permissions::matching_groups;
 mod requests;
 mod service_user_access_view;
 mod service_user_members;
@@ -81,8 +82,8 @@ pub use permissions::{
     grant_permission_to_service_user_checked, grant_permission_to_service_user_with_note,
     grant_permission_to_user, grant_permission_to_user_with_note, list_groups, list_permissions,
     permission_display_name, revoke_own_permission, revoke_permission_from_group,
-    revoke_permission_from_service_user, revoke_permission_from_user, set_permission_display_name,
-    update_permission, MAX_GRANT_NOTE_CHARS,
+    revoke_permission_from_service_user, revoke_permission_from_user, search_groups,
+    set_permission_display_name, update_permission, MAX_GRANT_NOTE_CHARS,
 };
 pub use requests::{
     actor_can_view_history_subject, create_permission_request, decide_permission_request,

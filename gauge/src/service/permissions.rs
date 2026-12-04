@@ -860,34 +860,69 @@ pub async fn list_permissions(
     Ok(out)
 }
 
-/// List group detail views, optionally filtered by a name/description-contains
-/// `search` term (case-insensitive).
+/// Lists every permission group the caller can read, sorted by name, with
+/// details. `search` matches name or description, ignoring case.
 pub async fn list_groups(
     v: &Valence,
     search: Option<String>,
 ) -> anyhow::Result<Vec<PermissionGroupDetailDto>> {
-    let _actor_user_id = require_user_id(v)?;
-    // Post-filter like [`list_domains`]: Valence `Contains` + `union` against the
-    // in-memory engine can return empty for groups that clearly match.
-    let needle = search
-        .as_ref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    search_groups(v, search.as_deref(), None).await
+}
 
+/// Up to `limit` permission groups whose name or description contains
+/// `search` (ignoring case), sorted by name, with details. An empty search
+/// lists the first groups by name.
+///
+/// Details are loaded only for the groups returned, so a picker asking for 20
+/// rows costs one group scan plus 20 detail reads.
+pub async fn search_groups(
+    v: &Valence,
+    search: Option<&str>,
+    limit: Option<usize>,
+) -> anyhow::Result<Vec<PermissionGroupDetailDto>> {
+    let _actor_user_id = require_user_id(v)?;
     let mut out = Vec::new();
-    for group in PermissionGroup::query(v, valence::use_!(r"In **Gauge permissions**, we **list Permission Group** so the product can show or process the matching set for this workflow. Callers allowed for **Gauge permissions** use the list; it is not a public dump of every field to anonymous visitors.")).await? {
-        if let Some(ref needle) = needle {
-            let name = group.name().to_lowercase();
-            let description = group
-                .description()
-                .map_or_else(String::new, |d| d.to_lowercase());
-            if !name.contains(needle) && !description.contains(needle) {
-                continue;
-            }
-        }
+    for group in matching_groups(v, search, limit).await? {
         if let Some(detail) = get_group_detail(&record_pk_id(group.id()), v).await? {
             out.push(detail);
         }
     }
     Ok(out)
+}
+
+/// Every readable group whose name or description contains `search`, ignoring
+/// case, sorted by name and cut to `limit`.
+///
+/// The match runs in process over one scan of the table, not as a `Contains`
+/// filter: `Contains` is case-sensitive on the in-memory and Postgres engines,
+/// and `Contains` unions can drop matching rows on the in-memory engine. A
+/// fixed row window would hide groups past it, so there isn't one.
+pub async fn matching_groups(
+    v: &Valence,
+    search: Option<&str>,
+    limit: Option<usize>,
+) -> anyhow::Result<Vec<PermissionGroup>> {
+    let needle = search
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut groups: Vec<(String, PermissionGroup)> = PermissionGroup::query(v, valence::use_!(r"In **Gauge permissions**, we **list Permission Group** so the product can show or process the matching set for this workflow. Callers allowed for **Gauge permissions** use the list; it is not a public dump of every field to anonymous visitors."))
+        .await?
+        .into_iter()
+        .filter_map(|group| {
+            let name = group.name().to_lowercase();
+            let matches = needle.as_ref().is_none_or(|needle| {
+                name.contains(needle.as_str())
+                    || group
+                        .description()
+                        .is_some_and(|d| d.to_lowercase().contains(needle.as_str()))
+            });
+            matches.then_some((name, group))
+        })
+        .collect();
+    groups.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name().cmp(b.1.name())));
+    Ok(groups
+        .into_iter()
+        .map(|(_, group)| group)
+        .take(limit.unwrap_or(usize::MAX))
+        .collect())
 }
