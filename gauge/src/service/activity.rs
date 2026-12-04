@@ -22,6 +22,7 @@ use super::helpers::{
     canonical_user_id, get_domain_raw, get_group_raw, get_permission_raw, user_label,
 };
 use super::permissions::permission_display_name;
+use super::requests::actor_can_view_history_subject;
 use super::GaugeServiceError;
 
 /// Rows per page of [`list_activity`] and [`list_resource_activity`].
@@ -180,6 +181,72 @@ where
     Ok(page(rows, offset))
 }
 
+/// One permission's or group's change log, newest first, one page at a time.
+///
+/// Covers the same changes as [`list_activity`] for that record alone: its edits, its allow list
+/// or members and owners, and the access requests filed for it. `record.label` is ignored. Pass
+/// the previous page's `next_cursor` as `cursor` for the next page.
+///
+/// # Who may call it
+///
+/// The record's owners (a permission's owners group, a group's owners) and Gauge admins, the
+/// same people [`list_history`](super::list_history) shows the record's history to.
+///
+/// # Errors
+///
+/// [`GaugeServiceError`]: `Validation` for a domain or request record, or a cursor this function
+/// didn't hand out; `NotAuthorized` for anyone else, and for a record that doesn't exist.
+/// Valence failures otherwise.
+pub async fn list_record_activity(
+    record: &RecordRef,
+    cursor: Option<&str>,
+    v: &Valence,
+) -> anyhow::Result<Page<ActivityRow>> {
+    let table = match record.kind {
+        RecordKind::Permission => "permission",
+        RecordKind::Group => "permission_group",
+        RecordKind::Domain | RecordKind::Request => {
+            return Err(GaugeServiceError::validation(
+                "Activity is kept for permissions and groups only",
+            )
+            .into())
+        }
+    };
+    if !actor_can_view_history_subject(table, &record.id, v).await? {
+        return Err(GaugeServiceError::not_authorized("read this record's activity").into());
+    }
+    let offset = parse_cursor(cursor)?;
+    let source = RecordId::new(table, &record.id);
+    let mut labels = Labels::default();
+    let mut rows = Vec::new();
+
+    let history = PermissionHistory::query(v, valence::use_!(r"When an owner or Gauge admin opens **a permission's or group's activity**, **Gauge** **reads that record's history** to list each change in words, with who made it, when, and any note they left. Only its owners and Gauge admins see it."))
+        .where_source(valence::RecordPredicate::Equals(source.clone()))
+        .order_by_changed_at(valence::SortDirection::Desc)
+        .limit(MAX_SOURCE_ROWS)
+        .await?;
+    for row in &history {
+        if let Some((row, _)) = history_row(row, &mut labels, v).await? {
+            rows.push(row);
+        }
+    }
+
+    let requests = PermissionRequest::query(v, valence::use_!(r"When an owner or Gauge admin opens **a permission's or group's activity**, **Gauge** **reads the access requests filed for it** to list who asked and how each was decided. Only its owners and Gauge admins see it."))
+        .where_target(valence::RecordPredicate::Equals(source))
+        .order_by_updated_at(valence::SortDirection::Desc)
+        .limit(MAX_SOURCE_ROWS)
+        .await?;
+    for request in &requests {
+        rows.extend(
+            request_rows(request, &mut labels, v)
+                .await?
+                .into_iter()
+                .map(|(row, _)| row),
+        );
+    }
+    Ok(page(rows, offset))
+}
+
 /// Display names looked up once per call.
 #[derive(Default)]
 struct Labels {
@@ -277,6 +344,7 @@ async fn history_row(
                 label: record_label,
             },
             kind,
+            note: row.note().cloned().filter(|n| !n.is_empty()),
         },
         actor_id,
     )))
@@ -421,6 +489,7 @@ async fn request_rows(
             summary: format!("Asked for {target_label}"),
             record: record.clone(),
             kind: ActivityKind::Request,
+            note: None,
         },
         Some(requester_id.clone()),
     )];
@@ -456,6 +525,7 @@ async fn request_rows(
                 summary,
                 record,
                 kind: ActivityKind::Request,
+                note: None,
             },
             decider_id,
         ));

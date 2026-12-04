@@ -317,6 +317,7 @@ async fn list_history_caps_at_max_history_list_rows() {
     let overflow = MAX_HISTORY_LIST_ROWS + 25;
     for i in 0..overflow {
         let row = PermissionHistory::new(
+            None,
             source.clone(),
             "description".to_string(),
             format!("old-{i}"),

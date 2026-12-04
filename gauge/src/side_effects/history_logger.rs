@@ -104,7 +104,19 @@ pub async fn append_history_row(
     actor: Option<RecordId>,
     valence: &valence::Valence,
 ) -> anyhow::Result<()> {
+    append_history_row_with_note(source, parts, actor, None, valence).await
+}
+
+/// [`append_history_row`] with the note the actor left for the activity log.
+pub async fn append_history_row_with_note(
+    source: RecordId,
+    parts: HistoryWriteParts,
+    actor: Option<RecordId>,
+    note: Option<String>,
+    valence: &valence::Valence,
+) -> anyhow::Result<()> {
     let row = PermissionHistory::new(
+        note,
         source.clone(),
         parts.field_name.clone(),
         parts.old_value.clone(),
