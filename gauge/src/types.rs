@@ -49,7 +49,7 @@ pub enum PrincipalKind {
     User,
     /// A permission group (which may itself contain users and nested groups).
     Group,
-    /// A Lepton service user (non-human). Only ever a group member.
+    /// A Lepton service user (non-human). Joins groups or holds a permission directly.
     ServiceUser,
 }
 
