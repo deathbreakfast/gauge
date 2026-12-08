@@ -1,8 +1,8 @@
 //! Change log reads: Gauge's record history in words, for the Activity page and a resource's
 //! Activity tab.
 //!
-//! Rows come from the `permission_history` table (permissions, groups and their members and
-//! owners) and from access requests (filed, decided, withdrawn). Each row names people and
+//! Rows come from the `permission_history` table (permissions, groups, domains and their
+//! members and owners) and from access requests (filed, decided, withdrawn). Each row names people and
 //! records by name ("Removed Ravi Menon from the group"), never by id. Every read runs on the
 //! caller's Valence; nothing switches to System.
 
@@ -18,7 +18,9 @@ use crate::resource_permissions::{
 use crate::types::{ActivityFilter, ActivityKind, ActivityRow, Page, RecordKind, RecordRef};
 
 use super::access::{actor_can, actor_is_gauge_admin};
-use super::helpers::{canonical_user_id, get_group_raw, get_permission_raw, user_label};
+use super::helpers::{
+    canonical_user_id, get_domain_raw, get_group_raw, get_permission_raw, user_label,
+};
 use super::permissions::permission_display_name;
 use super::GaugeServiceError;
 
@@ -32,7 +34,8 @@ const MAX_SOURCE_ROWS: u32 = 2000;
 /// Gauge's change log, newest first, one page at a time.
 ///
 /// Covers permissions (created, renamed, edited, deleted, allow list changes), groups (created,
-/// edited, deleted, owners and members) and access requests (filed, decided, withdrawn).
+/// edited, deleted, owners and members), domains (created, renamed, edited, deleted, owners) and
+/// access requests (filed, decided, withdrawn).
 /// `filter` narrows by kind, time, actor, record and text; empty fields match everything. Pass
 /// the previous page's `next_cursor` as `cursor` for the next page.
 ///
@@ -57,7 +60,7 @@ pub async fn list_activity(
     let mut labels = Labels::default();
     let mut rows = Vec::new();
 
-    let history = PermissionHistory::query(v, valence::use_!(r"When a Gauge admin opens the **Activity** page, **Gauge** **reads the record history of permissions and groups** to list each change in words, with who made it and when. Only Gauge admins see the page."))
+    let history = PermissionHistory::query(v, valence::use_!(r"When a Gauge admin opens the **Activity** page, **Gauge** **reads the record history of permissions, groups and domains** to list each change in words, with who made it and when. Only Gauge admins see the page."))
         .order_by_changed_at(valence::SortDirection::Desc)
         .limit(MAX_SOURCE_ROWS)
         .await?;
@@ -204,12 +207,13 @@ impl Labels {
                 .await?
                 .map(|p| permission_display_name(&p)),
             RecordKind::Group => get_group_raw(id, v).await?.map(|g| g.name().clone()),
-            RecordKind::Domain | RecordKind::Request => None,
+            RecordKind::Domain => get_domain_raw(id, v).await?.map(|d| d.name().clone()),
+            RecordKind::Request => None,
         }
         .unwrap_or_else(|| match kind {
             RecordKind::Permission => "a deleted permission".to_string(),
             RecordKind::Group => "a deleted group".to_string(),
-            RecordKind::Domain => "a domain".to_string(),
+            RecordKind::Domain => "a deleted domain".to_string(),
             RecordKind::Request => "a request".to_string(),
         });
         self.records.insert((kind, id.to_string()), label.clone());
@@ -242,6 +246,7 @@ async fn history_row(
     let record_kind = match source.table() {
         "permission" => RecordKind::Permission,
         "permission_group" => RecordKind::Group,
+        "permission_domain" => RecordKind::Domain,
         _ => return Ok(None),
     };
     let record_id = source.id().to_string();
@@ -289,6 +294,7 @@ async fn describe_change(
 ) -> anyhow::Result<(ActivityKind, String)> {
     let noun = match record_kind {
         RecordKind::Permission => "permission",
+        RecordKind::Domain => "domain",
         _ => "group",
     };
     let added = old.is_empty() && !new.is_empty();
@@ -361,11 +367,16 @@ async fn describe_change(
                 )
             };
             let summary = if added {
-                format!("Made {who} an owner of the group")
+                format!("Made {who} an owner of the {noun}")
             } else {
-                format!("Removed {who} as an owner of the group")
+                format!("Removed {who} as an owner of the {noun}")
             };
-            (ActivityKind::Group, summary)
+            let kind = if record_kind == RecordKind::Domain {
+                ActivityKind::Domain
+            } else {
+                ActivityKind::Group
+            };
+            (kind, summary)
         }
         other => (
             base_kind(record_kind),

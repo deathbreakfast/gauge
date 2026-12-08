@@ -21,9 +21,9 @@ struct Member {
 
 /// Remove every member of `group_id` in one call, keeping its owners.
 ///
-/// The caller must own the group (directly or through a group) or be a super user, the same
-/// rule as [`remove_group_member_user`](super::remove_group_member_user). Users, nested
-/// groups and service users are all removed. Owners are untouched, and so are the members
+/// The caller must own the group (directly or through a group) or be a Gauge admin or super
+/// user, the same rule as [`remove_group_member_user`](super::remove_group_member_user).
+/// Users, nested groups and service users are all removed. Owners are untouched, and so are the members
 /// of any nested group. The Super User group is refused. Because an owner counts as holding
 /// what the group holds, owners keep the group's grants after a clear.
 ///
@@ -47,7 +47,8 @@ struct Member {
 /// # Errors
 ///
 /// [`GaugeServiceError`] (via `anyhow`): `NotAuthorized` when the caller isn't a signed-in
-/// user or System, doesn't own the group, or isn't a super user; `NotFound` for a missing group;
+/// user or System, doesn't own the group, or isn't a Gauge admin or super user; `NotFound` for
+/// a missing group;
 /// `Validation` for the Super User group. Valence failures otherwise.
 pub async fn clear_group_members(group_id: &str, v: &Valence) -> anyhow::Result<usize> {
     let actor_user_id = require_writer_id(v)?;
