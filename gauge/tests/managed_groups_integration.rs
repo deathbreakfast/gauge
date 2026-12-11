@@ -724,6 +724,118 @@ async fn managed_group_status_is_system_only_sad() {
     );
 }
 
+/// A group made before it was managed: owned by `alice`, with `dana` already a member.
+async fn seed_legacy_group(system: &Valence) {
+    seed_user("alice", "alice@example.test", system).await;
+    seed_user("dana", "dana@example.test", system).await;
+    service::create_managed_group("legacy", "Legacy", "", Some("alice"), None, None, system)
+        .await
+        .expect("legacy group");
+    service::add_group_member_user("legacy", "dana", system)
+        .await
+        .expect("legacy member");
+}
+
+#[tokio::test]
+async fn adopt_marks_an_existing_group_managed_and_records_history_happy() {
+    let system = system().await;
+    seed_legacy_group(&system).await;
+    let owners_before = owners(&system, "legacy").await;
+
+    let adopted = service::adopt_managed_group("legacy", "polaron", "team-legacy", &system)
+        .await
+        .expect("adopt");
+    assert_eq!(adopted.managed_by().map(String::as_str), Some("polaron"));
+    assert_eq!(
+        adopted.external_ref().map(String::as_str),
+        Some("team-legacy")
+    );
+    assert_eq!(adopted.managed_status().map(String::as_str), Some("active"));
+    // Owners and members stay; only the sync changes members from now on.
+    assert_eq!(owners(&system, "legacy").await, owners_before);
+    assert_eq!(
+        members(&system, "legacy").await,
+        vec!["user:dana".to_string()]
+    );
+    assert_managed_refusal(
+        &service::add_group_member_user("legacy", "alice", &user(&system, "alice"))
+            .await
+            .expect_err("owner can't edit members once managed"),
+    );
+
+    // Adopting again for the same product and record changes nothing.
+    service::adopt_managed_group("legacy", "polaron", "team-legacy", &system)
+        .await
+        .expect("adopt again");
+
+    let diffs: Vec<_> = history(&system, "legacy")
+        .await
+        .into_iter()
+        .flat_map(|e| e.diffs)
+        .collect();
+    for field in ["managed_by", "external_ref", "managed_status"] {
+        let rows = diffs.iter().filter(|d| d.field == field).count();
+        assert_eq!(rows, 1, "one {field} history row, got {diffs:?}");
+    }
+    let by = diffs.iter().find(|d| d.field == "managed_by").unwrap();
+    assert!(by.new_value.to_string().contains("polaron"), "{by:?}");
+}
+
+#[tokio::test]
+async fn adopt_refuses_non_system_other_managers_and_bad_input_sad() {
+    let system = system().await;
+    seed_team_group(&system, "dana").await;
+    service::create_managed_group("legacy", "Legacy", "", Some("alice"), None, None, &system)
+        .await
+        .expect("legacy group");
+
+    assert_not_authorized(
+        &service::adopt_managed_group("legacy", "polaron", "team-legacy", &user(&system, "alice"))
+            .await
+            .expect_err("owner can't adopt for a product"),
+    );
+    assert_validation(
+        &service::adopt_managed_group("polaron_team_ops", "catalyst", "x", &system)
+            .await
+            .expect_err("managed by another product"),
+    );
+    assert_validation(
+        &service::adopt_managed_group("polaron_team_ops", "polaron", "team-other", &system)
+            .await
+            .expect_err("same product, different record"),
+    );
+    assert_validation(
+        &service::adopt_managed_group("legacy", " ", "team-legacy", &system)
+            .await
+            .expect_err("empty managed_by"),
+    );
+    assert_validation(
+        &service::adopt_managed_group("legacy", "polaron", "", &system)
+            .await
+            .expect_err("empty external_ref"),
+    );
+    assert_validation(
+        &service::adopt_managed_group(SUPER_USER_GROUP_ID, "polaron", "x", &system)
+            .await
+            .expect_err("super user group"),
+    );
+    let missing = service::adopt_managed_group("no_such_group", "polaron", "x", &system)
+        .await
+        .expect_err("missing group");
+    assert!(
+        matches!(
+            missing.downcast_ref::<service::GaugeServiceError>(),
+            Some(service::GaugeServiceError::NotFound { .. })
+        ),
+        "expected NotFound, got {missing:#}"
+    );
+
+    assert!(load(&system, "legacy").await.managed_by().is_none());
+    let team = load(&system, "polaron_team_ops").await;
+    assert_eq!(team.managed_by().map(String::as_str), Some("polaron"));
+    assert_eq!(team.external_ref().map(String::as_str), Some("team-ops"));
+}
+
 #[tokio::test]
 async fn owners_still_grant_and_nest_a_managed_group_happy() {
     let system = system().await;

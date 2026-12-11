@@ -356,6 +356,90 @@ pub async fn set_managed_group_status(
     Ok(())
 }
 
+/// Mark an existing group as managed by another product.
+///
+/// [`create_managed_group`] returns an existing group unchanged, so a product that starts
+/// managing groups it made earlier calls this to take them over. It sets `managed_by`,
+/// `external_ref` and, when the group has none, `managed_status = active`. From then on the
+/// group's members come only from that product's sync. Owners, members and grants are left
+/// alone. Each changed field is recorded in the group's history.
+///
+/// Adopting a group the same product already manages under the same `external_ref` returns
+/// it unchanged.
+///
+/// System only, like [`set_managed_group_status`]: the managing product's sync starts as
+/// System, and nobody else speaks for it.
+///
+/// ```ignore
+/// let group = service::adopt_managed_group("polaron.team.ops", "polaron", "ops", &system).await?;
+/// assert_eq!(group.managed_by().map(String::as_str), Some("polaron"));
+/// ```
+///
+/// # Errors
+///
+/// [`GaugeServiceError`](super::GaugeServiceError) (via `anyhow`):
+///
+/// - `NotAuthorized`: any caller other than System.
+/// - `Validation`: an empty `managed_by` or `external_ref`, the Super User group, a group
+///   another product manages, or a group this product manages under a different
+///   `external_ref`.
+/// - `NotFound`: no group with that id.
+/// - Valence failures otherwise.
+pub async fn adopt_managed_group(
+    group_id: &str,
+    managed_by: &str,
+    external_ref: &str,
+    v: &Valence,
+) -> anyhow::Result<PermissionGroup> {
+    crate::actor_guard::refuse_non_system_writer(v, "adopt_managed_group")?;
+    let group_id = group_id.trim();
+    let managed_by = managed_by.trim();
+    let external_ref = external_ref.trim();
+    if managed_by.is_empty() || external_ref.is_empty() {
+        return Err(super::GaugeServiceError::validation(
+            "managed_by and external_ref are required to adopt a group",
+        )
+        .into());
+    }
+    if group_id == SUPER_USER_GROUP_ID {
+        return Err(super::GaugeServiceError::validation(
+            "The well-known Super User group can't be managed by another product",
+        )
+        .into());
+    }
+    let group = get_group_raw(group_id, v)
+        .await?
+        .ok_or_else(|| super::GaugeServiceError::not_found("permission_group", group_id))?;
+    match group.managed_by().map(String::as_str) {
+        None => {}
+        Some(current) if current == managed_by => {
+            if group.external_ref().map(String::as_str) == Some(external_ref) {
+                return Ok(group);
+            }
+            return Err(super::GaugeServiceError::validation(format!(
+                "Permission group {group_id} is already managed by {managed_by} for another record"
+            ))
+            .into());
+        }
+        Some(current) => {
+            return Err(super::GaugeServiceError::validation(format!(
+                "Permission group {group_id} is already managed by {current}"
+            ))
+            .into());
+        }
+    }
+    let mut builder = group
+        .get_mutable(v, valence::use_!(r"When a **product takes over an existing permission group** in **Gauge**, we **save which product manages it and the product's id for it** so the group's members come from that product from then on. People who can view the group see that it is managed and by which product."))
+        .set_managed_by(managed_by.to_string())?
+        .set_external_ref(external_ref.to_string())?
+        .set_updated_at(Utc::now())?;
+    if group.managed_status().is_none() {
+        builder = builder.set_managed_status(ManagedStatus::Active.as_str().to_string())?;
+    }
+    // Field-level history is appended by the PermissionHistoryWriter side effect.
+    Ok(builder.commit().await?)
+}
+
 /// Update a group's name/description (owner or super-user only) and record history
 /// for any changed fields.
 ///
