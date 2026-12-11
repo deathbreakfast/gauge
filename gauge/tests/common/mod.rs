@@ -196,6 +196,8 @@ pub fn mem_router_with_read_failure() -> (Arc<DatabaseRouter>, Arc<AtomicBool>) 
 }
 
 pub fn valence_for(router: Arc<DatabaseRouter>, actor: Actor) -> Valence {
+    // Queued deletes write a deletion run; hosts get its schema from the platform.
+    valence::deletion::register_deletion_run_schema_for_tests();
     Valence::builder()
         .database_router(router)
         .default_backend_key(router_key("default", MEM_ENGINE_ID))

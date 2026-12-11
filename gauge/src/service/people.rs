@@ -377,6 +377,8 @@ pub async fn list_group_members(
             PrincipalKind::User => "member_users",
             PrincipalKind::Group => "member_groups",
             PrincipalKind::ServiceUser => "member_service_users",
+            // Gauge refuses broad principals as members, so a row here is never one.
+            PrincipalKind::Everyone | PrincipalKind::AnyoneSignedIn => continue,
         };
         let (added_by_label, added_at) =
             match adds.get(&(field.to_string(), canonical_user_id(&reference.id))) {

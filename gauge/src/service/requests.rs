@@ -157,8 +157,13 @@ async fn reviewer_labels(target: &RecordId, v: &Valence) -> anyhow::Result<Vec<S
                         }
                     }
                 }
-                // Service users never own groups, so they never review.
-                Some(PrincipalKind::ServiceUser) | None => {}
+                // Service users and broad principals never own groups, so they never review.
+                Some(
+                    PrincipalKind::ServiceUser
+                    | PrincipalKind::Everyone
+                    | PrincipalKind::AnyoneSignedIn,
+                )
+                | None => {}
             }
         }
     }

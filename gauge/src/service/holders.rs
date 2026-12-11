@@ -157,6 +157,8 @@ async fn collect_principal(
 /// nested groups' owners and members, as [`AccessPath::ThroughGroup`] (outermost group first).
 /// Service users only ever hold through membership, and only while active. Super users pass
 /// every check, so the Super User group's people are listed with [`AccessPath::SuperUser`].
+/// Everyone and Anyone signed in, when on the allow list, come first as
+/// [`AccessPath::Direct`] rows (see [`crate::broad_access`]).
 /// `since` is when the direct grant was made, from the permission's history. Rows are sorted by
 /// label. Never scans every group: the walk starts from the allow list's edges.
 ///
@@ -198,10 +200,16 @@ pub async fn list_effective_holders(
             paths,
         });
     }
+    // Broad principals first (Everyone, then Anyone signed in): they cover everyone below.
+    let rank = |kind: &PrincipalKind| match kind {
+        PrincipalKind::Everyone => 0,
+        PrincipalKind::AnyoneSignedIn => 1,
+        _ => 2,
+    };
     out.sort_by(|a, b| {
-        a.label
-            .to_lowercase()
-            .cmp(&b.label.to_lowercase())
+        rank(&a.kind)
+            .cmp(&rank(&b.kind))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
             .then_with(|| a.principal.id.cmp(&b.principal.id))
     });
     Ok(out)
@@ -338,8 +346,8 @@ async fn super_user_principals(v: &Valence) -> anyhow::Result<Vec<RecordId>> {
 }
 
 /// `principal` as a holder row shows it, or `None` when it isn't listed: a paused or deleted
-/// service user, a principal that no longer resolves, or anything other than a person or
-/// service user.
+/// service user, a principal that no longer resolves, or anything other than a person, a
+/// service user, Everyone or Anyone signed in.
 async fn resolve_holder(
     principal: &RecordId,
     v: &Valence,
@@ -357,7 +365,10 @@ async fn resolve_holder(
     };
     Ok(matches!(
         reference.kind,
-        PrincipalKind::User | PrincipalKind::ServiceUser
+        PrincipalKind::User
+            | PrincipalKind::ServiceUser
+            | PrincipalKind::Everyone
+            | PrincipalKind::AnyoneSignedIn
     )
     .then_some(reference))
 }
@@ -444,7 +455,7 @@ async fn direct_grant_times(
     for row in rows {
         if !matches!(
             row.field_name().as_str(),
-            "granted_users" | "granted_service_users"
+            "granted_users" | "granted_service_users" | "granted_broad"
         ) || row.new_value().is_empty()
         {
             continue;

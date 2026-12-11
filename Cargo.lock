@@ -1897,6 +1897,7 @@ dependencies = [
  "serde",
  "serde_json",
  "surrealdb",
+ "thiserror 2.0.21",
  "tokio",
  "uf-notifications-core",
  "uf-photon",
@@ -5176,9 +5177,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -7135,7 +7136,7 @@ dependencies = [
 [[package]]
 name = "uf-product-macros"
 version = "0.1.0"
-source = "git+https://github.com/unified-field-dev/unified-field-product?branch=main#af9b69e18ee9183fd7cc7e7bc4385c8a9902e0d1"
+source = "git+https://github.com/unified-field-dev/unified-field-product?branch=main#2796f01a833c19e15125802df09d65c0921a9a05"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -7154,7 +7155,7 @@ dependencies = [
 [[package]]
 name = "uf-search-core"
 version = "0.1.0"
-source = "git+https://github.com/unified-field-dev/unified-field-product?branch=main#af9b69e18ee9183fd7cc7e7bc4385c8a9902e0d1"
+source = "git+https://github.com/unified-field-dev/unified-field-product?branch=main#2796f01a833c19e15125802df09d65c0921a9a05"
 dependencies = [
  "anyhow",
  "serde",
@@ -7196,7 +7197,7 @@ dependencies = [
 [[package]]
 name = "uf-valence"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "uf-valence-backend-hybrid",
  "uf-valence-backend-indradb",
@@ -7210,7 +7211,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-hybrid"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "serde",
@@ -7223,7 +7224,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-indradb"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "indradb-lib",
@@ -7236,7 +7237,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-mem"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -7247,7 +7248,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-postgres"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -7260,7 +7261,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-sql"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "serde",
  "serde_json",
@@ -7275,7 +7276,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-backend-sqlite"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -7289,7 +7290,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-codegen"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "anyhow",
  "prettyplease",
@@ -7303,7 +7304,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-core"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7322,7 +7323,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-macros"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7333,7 +7334,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-schema-dsl"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7343,7 +7344,7 @@ dependencies = [
 [[package]]
 name = "uf-valence-telemetry"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/valence?branch=main#98a1ef2fff76dc9b02a2dc5a5dcd23b283278edc"
+source = "git+https://github.com/unified-field-dev/valence?branch=main#fd0fd2d34abce28118bb7a8898572ae0a1f554c1"
 dependencies = [
  "serde_json",
 ]
@@ -8217,79 +8218,79 @@ dependencies = [
 [[patch.unused]]
 name = "orbital-base-components"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-charts"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-core-components"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-data"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-datatable"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-date-pickers"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-history"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-macros"
 version = "0.1.5"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-motion"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-paging"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-primitives"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-scheduler"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-shell"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-theme"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-tree"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"
 
 [[patch.unused]]
 name = "orbital-ui"
 version = "0.1.4"
-source = "git+https://github.com/unified-field-dev/orbital?branch=main#bd9732c65e819fd68f7cbe6d7e427fbe1a288697"
+source = "git+https://github.com/unified-field-dev/orbital?branch=main#50d630aa56622d5242ff2e9c8cdd3b6ab2e4a9f8"

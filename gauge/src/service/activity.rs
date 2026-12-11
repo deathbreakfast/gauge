@@ -170,7 +170,10 @@ where
             if let Some((row, _)) = history_row(row, &mut labels, v).await? {
                 if matches!(
                     row.kind,
-                    ActivityKind::Grant | ActivityKind::Group | ActivityKind::Membership
+                    ActivityKind::Grant
+                        | ActivityKind::BroadAccess
+                        | ActivityKind::Group
+                        | ActivityKind::Membership
                 ) {
                     rows.push(row);
                 }
@@ -409,6 +412,10 @@ async fn describe_change(
             };
             (ActivityKind::Grant, summary)
         }
+        "granted_broad" => (
+            ActivityKind::BroadAccess,
+            broad_summary(value, added, record_label),
+        ),
         "member_users" | "member_groups" | "member_service_users" => {
             let who = match field {
                 "member_users" => labels.user(value, v).await,
@@ -451,6 +458,25 @@ async fn describe_change(
             format!("Changed {} on {record_label}", other.replace('_', " ")),
         ),
     })
+}
+
+/// What a broad grant or revoke means, in words.
+fn broad_summary(value: &str, added: bool, record_label: &str) -> String {
+    use crate::broad_access::BroadPrincipal;
+    match (BroadPrincipal::from_key(value), added) {
+        (Some(BroadPrincipal::AnyoneSignedIn), true) => {
+            format!("Gave Anyone signed in {record_label}: every signed-in person can see it")
+        }
+        (Some(BroadPrincipal::AnyoneSignedIn), false) => {
+            format!("Took Anyone signed in off the allow list of {record_label}")
+        }
+        (_, true) => {
+            format!("Gave Everyone {record_label}: people who aren't signed in can see it too")
+        }
+        (_, false) => {
+            format!("Took Everyone off the allow list of {record_label}: it is private again")
+        }
+    }
 }
 
 const fn base_kind(kind: RecordKind) -> ActivityKind {

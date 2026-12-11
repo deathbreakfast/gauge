@@ -42,6 +42,10 @@
 //! - **Grant and revoke** — Attach or remove direct user/group allow-list entries
 //!   on a permission, with history recorded for operators.
 //!   [Get started](#grant-and-revoke-allow-lists)
+//! - **Broad access** — Give one View permission to Everyone (any caller, signed in or not)
+//!   or Anyone signed in, behind host switches that start off. Use it for a public demo
+//!   workspace or a page anyone may read.
+//!   [Get started](broad_access#turning-it-on)
 //! - **Request and review workflow** — Let actors request access and eligible
 //!   reviewers approve or deny pending rows.
 //!   [Get started](#permission-request-and-review)
@@ -871,6 +875,8 @@ pub mod instrumentation;
 pub mod actor_can_raw;
 #[cfg(feature = "ssr")]
 mod actor_guard;
+#[cfg(feature = "ssr")]
+pub mod broad_access;
 #[cfg(feature = "ssr")]
 pub mod gluon_operator_groups;
 #[cfg(feature = "ssr")]

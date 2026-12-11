@@ -272,6 +272,17 @@ pub fn principal_kind_from_record(r: &RecordId) -> Option<PrincipalKind> {
         "permission_user_principal" => Some(PrincipalKind::User),
         "permission_group_principal" => Some(PrincipalKind::Group),
         crate::service_users::SERVICE_USER_PRINCIPAL_TABLE => Some(PrincipalKind::ServiceUser),
+        crate::broad_access::BROAD_PRINCIPAL_TABLE => {
+            match crate::broad_access::BroadPrincipal::from_key(r.id()) {
+                Some(crate::broad_access::BroadPrincipal::Everyone) => {
+                    Some(PrincipalKind::Everyone)
+                }
+                Some(crate::broad_access::BroadPrincipal::AnyoneSignedIn) => {
+                    Some(PrincipalKind::AnyoneSignedIn)
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -402,7 +413,25 @@ pub async fn principal_ref_from_record(
             }))
         }
         Some(PrincipalKind::ServiceUser) => service_user_principal_ref(&principal_id, v).await,
+        Some(PrincipalKind::Everyone | PrincipalKind::AnyoneSignedIn) => {
+            Ok(crate::broad_access::BroadPrincipal::from_key(&principal_id)
+                .map(broad_principal_ref))
+        }
         None => Ok(None),
+    }
+}
+
+/// Display reference for a broad principal: the key as the id, the label people read.
+pub fn broad_principal_ref(principal: crate::broad_access::BroadPrincipal) -> PrincipalRefDto {
+    let kind = match principal {
+        crate::broad_access::BroadPrincipal::AnyoneSignedIn => PrincipalKind::AnyoneSignedIn,
+        _ => PrincipalKind::Everyone,
+    };
+    PrincipalRefDto {
+        kind,
+        id: principal.key().to_string(),
+        label: principal.label().to_string(),
+        owner_label: None,
     }
 }
 
@@ -534,7 +563,7 @@ pub fn redact_user_principal_label(
             owner_label: None,
             ..reference
         },
-        PrincipalKind::Group => reference,
+        PrincipalKind::Group | PrincipalKind::Everyone | PrincipalKind::AnyoneSignedIn => reference,
     }
 }
 
@@ -715,7 +744,13 @@ pub async fn group_has_user(
                     }
                 }
                 // Service users never count as people: they neither own nor inherit user checks.
-                Some(PrincipalKind::ServiceUser) | None => {}
+                // Broad principals can't be group members or owners (Gauge refuses them).
+                Some(
+                    PrincipalKind::ServiceUser
+                    | PrincipalKind::Everyone
+                    | PrincipalKind::AnyoneSignedIn,
+                )
+                | None => {}
             }
         }
 
@@ -742,7 +777,13 @@ pub async fn group_has_user(
                     }
                 }
                 // Service users never count as people: they neither own nor inherit user checks.
-                Some(PrincipalKind::ServiceUser) | None => {}
+                // Broad principals can't be group members or owners (Gauge refuses them).
+                Some(
+                    PrincipalKind::ServiceUser
+                    | PrincipalKind::Everyone
+                    | PrincipalKind::AnyoneSignedIn,
+                )
+                | None => {}
             }
         }
     }
@@ -784,7 +825,13 @@ pub async fn group_has_owner_user(
                     }
                 }
                 // Service users never count as people: they neither own nor inherit user checks.
-                Some(PrincipalKind::ServiceUser) | None => {}
+                // Broad principals can't be group members or owners (Gauge refuses them).
+                Some(
+                    PrincipalKind::ServiceUser
+                    | PrincipalKind::Everyone
+                    | PrincipalKind::AnyoneSignedIn,
+                )
+                | None => {}
             }
         }
     }
@@ -826,7 +873,8 @@ pub async fn domain_has_owner_user(
                 }
             }
             // Service users never count as people: they neither own nor inherit user checks.
-                Some(PrincipalKind::ServiceUser) | None => {}
+            Some(PrincipalKind::ServiceUser | PrincipalKind::Everyone | PrincipalKind::AnyoneSignedIn)
+            | None => {}
         }
     }
     Ok(false)
