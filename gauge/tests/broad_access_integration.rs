@@ -506,6 +506,33 @@ async fn anonymous_cannot_grant_sad() {
     .is_err());
 }
 
+#[tokio::test]
+async fn system_job_grants_everyone_happy() {
+    let _g = LOCK.lock().await;
+    install_broad_access(on(true, false));
+    let w = world_with_doc("d30").await;
+    service::grant_permission_to_broad(&view_id("d30"), BroadPrincipal::Everyone, &w.system)
+        .await
+        .expect("a job that started as System may grant");
+    assert!(
+        can(
+            &anon(&w),
+            &permission_name(DOC, "d30", ResourceAction::View)
+        )
+        .await
+    );
+    service::revoke_permission_from_broad(&view_id("d30"), BroadPrincipal::Everyone, &w.system)
+        .await
+        .expect("and revoke");
+    assert!(
+        !can(
+            &anon(&w),
+            &permission_name(DOC, "d30", ResourceAction::View)
+        )
+        .await
+    );
+}
+
 const fn doc_policy(
 ) -> ResourcePermissionPolicy<gauge::resource_permissions::ResourceKindDescriptor> {
     ResourcePermissionPolicy {

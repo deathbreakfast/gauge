@@ -11,12 +11,15 @@ use crate::generated::{Permission, PermissionBroadPrincipal};
 use crate::types::HistoryDiffItemDto;
 
 use super::access::can_edit_permission;
-use super::helpers::{get_permission_raw, persist_history_entry, require_user_id};
+use super::helpers::{get_permission_raw, persist_history_entry, require_writer_id};
 
 /// History field that records broad grants.
 const GRANTED_BROAD_FIELD: &str = "granted_broad";
 
 /// Give `permission_id` to `principal` (owners of the permission and super users only).
+///
+/// A job that started as System (boot, Chronon) counts as a super user, as on group writes;
+/// a request never elevates to System to call this.
 ///
 /// Records a `grant_broad` history row, which Activity shows under Broad access. Giving a
 /// principal a permission it already holds is a no-op that writes no history. No one is
@@ -50,7 +53,7 @@ pub async fn grant_permission_to_broad(
     principal: BroadPrincipal,
     v: &Valence,
 ) -> anyhow::Result<()> {
-    let actor_user_id = require_user_id(v)?;
+    let actor_user_id = require_writer_id(v)?;
     let settings = current();
     if !settings.is_on(principal) {
         refused(permission_id, principal, "disabled");
@@ -116,7 +119,7 @@ pub async fn revoke_permission_from_broad(
     principal: BroadPrincipal,
     v: &Valence,
 ) -> anyhow::Result<()> {
-    let actor_user_id = require_user_id(v)?;
+    let actor_user_id = require_writer_id(v)?;
     let permission = get_permission_raw(permission_id, v)
         .await?
         .ok_or_else(|| super::GaugeServiceError::not_found("permission", permission_id))?;
