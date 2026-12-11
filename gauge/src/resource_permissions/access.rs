@@ -11,6 +11,7 @@ use chrono::Utc;
 use lepton_identity::service_users::ServiceUserId;
 use valence::{RecordId, Valence};
 
+use crate::broad_access::{BroadAccessError, BroadPrincipal, BROAD_PRINCIPAL_TABLE};
 use crate::generated::{Permission, PermissionGroup};
 use crate::service::helpers::{
     get_domain_raw, get_group_principal_raw, get_group_raw, get_permission_raw,
@@ -57,6 +58,9 @@ use super::roles::{grants_for, Role};
 ///   `NotFound` when the resource has no bundle, `Validation` for a role the kind doesn't
 ///   offer, [`Role::Custom`], Owner for a service user, a malformed service user id, or the
 ///   bundle's own owners group as `principal`. Valence failures otherwise.
+/// - [`crate::broad_access::BroadAccessError`] (as the source of `GaugeService`):
+///   `NotViewOnly` for Everyone or Anyone signed in with any role but [`Role::View`], and
+///   `Disabled` when the host has that principal switched off.
 pub async fn set_principal_role<K>(
     v: &Valence,
     kind: K,
@@ -70,6 +74,17 @@ where
     let op = "set_principal_role";
     let bundle = Bundle::load(v, kind.into(), resource_id, op).await?;
     let target = Target::parse(principal).map_err(|e| bundle.err(op, e))?;
+    if matches!(target, Target::Broad(_)) && !matches!(role, Role::View) {
+        return Err(bundle.err(
+            op,
+            BroadAccessError::NotViewOnly {
+                permission_id: bundle
+                    .permission_id(ResourceAction::View)
+                    .unwrap_or(resource_id)
+                    .to_string(),
+            },
+        ));
+    }
     let desired = match role {
         Role::Owner => {
             if matches!(target, Target::ServiceUser(_)) {
@@ -306,6 +321,8 @@ enum Target {
     User(String),
     Group(String),
     ServiceUser(ServiceUserId),
+    /// Everyone or Anyone signed in: View only, never an owner.
+    Broad(BroadPrincipal),
 }
 
 impl Target {
@@ -322,6 +339,8 @@ impl Target {
                     GaugeServiceError::validation(format!("Invalid service user id: {e}"))
                 })?)
             }
+            PrincipalKind::Everyone => Self::Broad(BroadPrincipal::Everyone),
+            PrincipalKind::AnyoneSignedIn => Self::Broad(BroadPrincipal::AnyoneSignedIn),
         })
     }
 
@@ -335,6 +354,7 @@ impl Target {
             Self::ServiceUser(id) => service::get_service_user_principal_raw(id, v)
                 .await?
                 .and_then(|p| p.id().cloned()),
+            Self::Broad(p) => Some(RecordId::new(BROAD_PRINCIPAL_TABLE, p.key())),
         })
     }
 
@@ -345,6 +365,7 @@ impl Target {
             Self::ServiceUser(id) => {
                 service::grant_permission_to_service_user_checked(perm_id, id, v).await
             }
+            Self::Broad(p) => service::grant_permission_to_broad(perm_id, *p, v).await,
         }
     }
 
@@ -355,6 +376,7 @@ impl Target {
             Self::ServiceUser(id) => {
                 service::revoke_permission_from_service_user(perm_id, id, v).await
             }
+            Self::Broad(p) => service::revoke_permission_from_broad(perm_id, *p, v).await,
         }
     }
 
@@ -365,6 +387,9 @@ impl Target {
             Self::ServiceUser(_) => {
                 Err(GaugeServiceError::validation("A service user can't own a resource").into())
             }
+            Self::Broad(p) => {
+                Err(GaugeServiceError::validation(format!("{p} can't own a resource")).into())
+            }
         }
     }
 
@@ -372,7 +397,7 @@ impl Target {
         match self {
             Self::User(id) => service::remove_group_owner_user(group_id, id, v).await,
             Self::Group(id) => service::remove_group_owner_group(group_id, id, v).await,
-            Self::ServiceUser(_) => Ok(()),
+            Self::ServiceUser(_) | Self::Broad(_) => Ok(()),
         }
     }
 
@@ -383,6 +408,7 @@ impl Target {
             Self::ServiceUser(id) => {
                 service::remove_group_member_service_user(group_id, id, v).await
             }
+            Self::Broad(_) => Ok(()),
         }
     }
 }

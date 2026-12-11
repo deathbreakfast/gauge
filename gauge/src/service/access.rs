@@ -127,8 +127,14 @@ pub async fn permission_allows_user(
                 }
             }
             // A user check never matches a service user's principal; service users are
-            // resolved by the service-user access check instead.
-            Some(PrincipalKind::ServiceUser) | None => {}
+            // resolved by the service-user access check instead. Broad principals are
+            // checked by `broad_access::raw_check`, which also honours the host switches.
+            Some(
+                PrincipalKind::ServiceUser
+                | PrincipalKind::Everyone
+                | PrincipalKind::AnyoneSignedIn,
+            )
+            | None => {}
         }
     }
 
@@ -160,7 +166,9 @@ pub fn request_target_record(
 /// This checks direct user grants and grants inherited through allowed groups
 /// (including nested group membership). A registered service user holds a permission
 /// granted straight to it or through groups it is a member of, and only while it is active (see
-/// [`crate::service_users`]). Built-in service users and anonymous callers hold nothing.
+/// [`crate::service_users`]). Built-in service users and anonymous callers hold nothing,
+/// except where the host turned on [`crate::broad_access`] and the permission's allow list
+/// names Everyone (or, for signed-in people, Anyone signed in).
 pub async fn actor_can(v: &Valence, permission_name: &str) -> anyhow::Result<bool> {
     let permission_name = permission_name.trim();
     if let Some(service_user) = lepton_identity::service_users::ServiceUserId::from_actor(v.actor())
@@ -170,24 +178,25 @@ pub async fn actor_can(v: &Valence, permission_name: &str) -> anyhow::Result<boo
                 .await;
         crate::service_users::access::log_decision(permission_name, &decision);
         let outcome = match &decision {
-            Ok(d) if d.allowed() => PermissionCheckOutcome::Allow,
-            Ok(_) => PermissionCheckOutcome::Deny,
-            Err(_) => PermissionCheckOutcome::Error,
+            Ok(d) if d.allowed() => Some(PermissionCheckOutcome::Allow),
+            Ok(_) => None,
+            Err(_) => Some(PermissionCheckOutcome::Error),
         };
-        crate::instrumentation::record_permission_check(&PermissionCheckRecord::from_valence(
-            v,
-            permission_name,
-            outcome,
-        ));
-        return decision.map(crate::service_users::access::ServiceUserDecision::allowed);
+        if let Some(outcome) = outcome {
+            crate::instrumentation::record_permission_check(&PermissionCheckRecord::from_valence(
+                v,
+                permission_name,
+                outcome,
+            ));
+        }
+        let allowed = decision.map(crate::service_users::access::ServiceUserDecision::allowed)?;
+        if allowed {
+            return Ok(true);
+        }
+        return broad_fallback(v, permission_name, PermissionCheckOutcome::Deny).await;
     }
     let Some(actor_user_id) = current_user_id(v) else {
-        crate::instrumentation::record_permission_check(&PermissionCheckRecord::from_valence(
-            v,
-            permission_name,
-            PermissionCheckOutcome::NoActor,
-        ));
-        return Ok(false);
+        return broad_fallback(v, permission_name, PermissionCheckOutcome::NoActor).await;
     };
     if actor_is_super_user(v).await? {
         crate::instrumentation::record_permission_check(&PermissionCheckRecord::from_valence(
@@ -198,6 +207,27 @@ pub async fn actor_can(v: &Valence, permission_name: &str) -> anyhow::Result<boo
         return Ok(true);
     }
     user_can(v, &actor_user_id, permission_name).await
+}
+
+/// For a caller no direct grant covers: allow when a switched-on broad grant does, and
+/// record `AllowBroad`; otherwise record `denied` and deny.
+async fn broad_fallback(
+    v: &Valence,
+    permission_name: &str,
+    denied: PermissionCheckOutcome,
+) -> anyhow::Result<bool> {
+    let result = crate::broad_access::raw_check::broad_allows(v, v.actor(), permission_name).await;
+    let outcome = match &result {
+        Ok(true) => PermissionCheckOutcome::AllowBroad,
+        Ok(false) => denied,
+        Err(_) => PermissionCheckOutcome::Error,
+    };
+    let mut record = PermissionCheckRecord::from_valence(v, permission_name, outcome);
+    if let Err(e) = &result {
+        record = record.with_error(e.to_string());
+    }
+    crate::instrumentation::record_permission_check(&record);
+    result
 }
 
 /// Alias for `actor_can`.
@@ -239,25 +269,29 @@ pub async fn user_can(v: &Valence, user_id: &str, permission_name: &str) -> anyh
 
     let user_ids = user_id_candidates(user_id);
     let system = v;
-    let check_result: anyhow::Result<bool> = async {
+    let check_result: anyhow::Result<PermissionCheckOutcome> = async {
         let permissions = permissions_named(permission_name, system).await?;
 
         for permission in permissions {
             if permission_allows_user(&permission, &user_ids, system).await? {
-                return Ok(true);
+                return Ok(PermissionCheckOutcome::Allow);
             }
         }
 
-        Ok(false)
+        let signed_in = valence::Actor::User {
+            user_id: user_id.to_string(),
+        };
+        if crate::broad_access::raw_check::broad_allows(system, &signed_in, permission_name).await?
+        {
+            return Ok(PermissionCheckOutcome::AllowBroad);
+        }
+        Ok(PermissionCheckOutcome::Deny)
     }
     .await;
 
     match &check_result {
-        Ok(true) => crate::instrumentation::record_permission_check(
-            &PermissionCheckRecord::from_valence(v, permission_name, PermissionCheckOutcome::Allow),
-        ),
-        Ok(false) => crate::instrumentation::record_permission_check(
-            &PermissionCheckRecord::from_valence(v, permission_name, PermissionCheckOutcome::Deny),
+        Ok(outcome) => crate::instrumentation::record_permission_check(
+            &PermissionCheckRecord::from_valence(v, permission_name, *outcome),
         ),
         Err(e) => crate::instrumentation::record_permission_check(
             &PermissionCheckRecord::from_valence(v, permission_name, PermissionCheckOutcome::Error)
@@ -265,9 +299,10 @@ pub async fn user_can(v: &Valence, user_id: &str, permission_name: &str) -> anyh
         ),
     }
 
-    if let (Some(cache), Ok(allowed)) = (v.permission_cache(), &check_result) {
+    let allowed = check_result.map(|outcome| outcome != PermissionCheckOutcome::Deny);
+    if let (Some(cache), Ok(allowed)) = (v.permission_cache(), &allowed) {
         cache.set(&cache_key, *allowed);
     }
 
-    check_result
+    allowed
 }

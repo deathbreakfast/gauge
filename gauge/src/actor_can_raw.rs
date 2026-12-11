@@ -49,7 +49,8 @@ fn note_raw_read() {
 ///
 /// System actors always allow. Missing / anonymous actors deny. A registered service
 /// user is allowed through a direct grant or groups it is a member of, while active (see
-/// [`crate::service_users`]); built-in service users deny.
+/// [`crate::service_users`]); built-in service users deny. Any caller is also allowed where a
+/// switched-on [`crate::broad_access`] grant covers it.
 ///
 /// # Errors
 ///
@@ -64,10 +65,13 @@ pub async fn actor_can_raw(v: &Valence, permission_name: &str) -> anyhow::Result
             crate::service_users::access::service_user_decision(v, &service_user, permission_name)
                 .await;
         crate::service_users::access::log_decision(permission_name, &decision);
-        return decision.map(crate::service_users::access::ServiceUserDecision::allowed);
+        if decision.map(crate::service_users::access::ServiceUserDecision::allowed)? {
+            return Ok(true);
+        }
+        return crate::broad_access::raw_check::broad_allows(v, actor, permission_name).await;
     }
     let Some(user_id) = actor.user_id() else {
-        return Ok(false);
+        return crate::broad_access::raw_check::broad_allows(v, actor, permission_name).await;
     };
     if actor_in_super_user_group_raw(actor, v).await? {
         return Ok(true);
@@ -97,7 +101,10 @@ pub async fn user_can_raw(
             return Ok(true);
         }
     }
-    Ok(false)
+    let signed_in = Actor::User {
+        user_id: user_id.to_string(),
+    };
+    crate::broad_access::raw_check::broad_allows(v, &signed_in, permission_name).await
 }
 
 fn user_id_candidates(user_id: &str) -> Vec<String> {

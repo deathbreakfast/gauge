@@ -21,6 +21,7 @@ async-trait = { workspace = true, optional = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 log = { workspace = true }
+thiserror = { workspace = true }
 uf-product-macros = { workspace = true }
 inventory = { workspace = true }
 spectra = { workspace = true, optional = true }

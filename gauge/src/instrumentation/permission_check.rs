@@ -25,6 +25,9 @@ pub enum PermissionCheckOutcome {
     Error,
     /// No user actor on the Valence handle.
     NoActor,
+    /// Allowed only because Everyone or Anyone signed in holds the permission
+    /// (see [`crate::broad_access`]).
+    AllowBroad,
 }
 
 impl PermissionCheckOutcome {
@@ -35,6 +38,7 @@ impl PermissionCheckOutcome {
             Self::Deny => "deny",
             Self::Error => "error",
             Self::NoActor => "no_actor",
+            Self::AllowBroad => "allow_broad",
         }
     }
 }
