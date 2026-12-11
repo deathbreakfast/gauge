@@ -51,6 +51,10 @@ pub enum PrincipalKind {
     Group,
     /// A Lepton service user (non-human). Joins groups or holds a permission directly.
     ServiceUser,
+    /// Any caller, signed in or not. View permissions only; see `gauge::broad_access`.
+    Everyone,
+    /// Any signed-in person (not anonymous callers or service users). View permissions only.
+    AnyoneSignedIn,
 }
 
 /// Lightweight reference to a principal (user, group, or service user) for display in UI lists.
@@ -357,7 +361,8 @@ pub type PrincipalRef = PrincipalRefDto;
 /// Names a user or service user to look up, without a label.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrincipalKey {
-    /// [`PrincipalKind::User`] or [`PrincipalKind::ServiceUser`].
+    /// [`PrincipalKind::User`], [`PrincipalKind::ServiceUser`], or a broad principal
+    /// ([`PrincipalKind::Everyone`], [`PrincipalKind::AnyoneSignedIn`]).
     pub kind: PrincipalKind,
     /// Bare user id, or the service user's id.
     pub id: String,
@@ -475,6 +480,8 @@ pub enum ActivityKind {
     Domain,
     /// An access request was filed, decided or withdrawn.
     Request,
+    /// Everyone or Anyone signed in was given or taken off a permission.
+    BroadAccess,
 }
 
 /// Which change log rows to return. Empty fields match everything.

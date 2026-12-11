@@ -34,6 +34,7 @@
 
 mod access;
 mod activity;
+mod broad;
 mod domains;
 mod error;
 mod group_membership_bulk;
@@ -54,6 +55,7 @@ pub use access::{
     has_permission, user_can, GAUGE_ADMIN,
 };
 pub use activity::{list_activity, list_resource_activity, ACTIVITY_PAGE_SIZE};
+pub use broad::{broad_principals_on, grant_permission_to_broad, revoke_permission_from_broad};
 pub use domains::{
     add_domain_owner_user, create_domain, delete_domain, get_domain_detail, list_domains,
     remove_domain_owner_user, update_domain,
