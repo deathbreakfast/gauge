@@ -135,6 +135,13 @@ async fn history(system: &Valence, kind: &str, id: &str) -> Vec<HistoryEntryDto>
     .expect("list history")
 }
 
+/// Every permission history row, read as System.
+async fn history_rows(system: &Valence) -> Vec<PermissionHistory> {
+    PermissionHistory::query(system, valence::use_!(r"**Test:** List **Permission History** rows for `membership_exit_integration` so the suite can assert erase keeps them with the actor cleared. CI and developers running the suite only."))
+        .await
+        .expect("query permission_history")
+}
+
 /// Whether `entries` holds a row by `actor` that removed `actor` from `field`.
 fn has_self_removal(entries: &[HistoryEntryDto], field: &str, actor: &str) -> bool {
     entries.iter().any(|e| {
@@ -145,23 +152,15 @@ fn has_self_removal(entries: &[HistoryEntryDto], field: &str, actor: &str) -> bo
     })
 }
 
-// ---- User erase ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn erase_user_with_principal_and_edges_unblocked_happy() {
-    let system = system().await;
-    let gid = team(&system).await;
-    let olive = user(&system, "olive");
-    service::add_group_owner_user(&gid, "erin", &olive)
-        .await
-        .expect("add erin as co-owner");
-    let pid = seed_permission(&system, &gid, "erin").await;
-    service::grant_permission_to_user(&pid, "erin", &olive)
-        .await
-        .expect("grant erin directly");
-
+/// Erase `uid` the way Lepton's `erase_account` does after the hooks: account rows first,
+/// then the user's deletion plan. Returns the plan's nodes for failure messages.
+async fn erase_user(system: &Valence, uid: &str) -> String {
     // `erase_account` removes the account rows first; the user's DAG comes after.
-    for (table, id) in [("account_email", "email_erin"), ("account", "acct_erin")] {
+    let (email, account) = (format!("email_{uid}"), format!("acct_{uid}"));
+    for (table, id) in [
+        ("account_email", email.as_str()),
+        ("account", account.as_str()),
+    ] {
         let backend = system.backend_for_table(table).expect("account backend");
         valence::delete_record(
             backend.as_ref(),
@@ -173,7 +172,7 @@ async fn erase_user_with_principal_and_edges_unblocked_happy() {
         .unwrap_or_else(|e| panic!("delete {table}:{id}: {e}"));
     }
 
-    let dag = DeletionDag::compute("user", "erin", &system)
+    let dag = DeletionDag::compute("user", uid, system)
         .await
         .expect("compute user deletion DAG");
     // Any Restrict violation empties the plan, so none may remain.
@@ -183,9 +182,9 @@ async fn erase_user_with_principal_and_edges_unblocked_happy() {
         dag.restrict_violations
     );
 
-    // Apply the plan the way Lepton's erase does: physical deletes for cascaded rows (by
-    // their stored id, which for a principal is `user:<id>`), plus Valence's per-node apply
-    // for SetNull and edge removal.
+    // Apply the plan the way Lepton's erase does (`apply_user_dag` in lepton-auth's
+    // `identity_delete`): physical deletes for cascaded rows (by their stored id, which for a
+    // principal is `user:<id>`), plus Valence's per-node apply for SetNull and edge removal.
     let nodes = format!("{:?}", dag.nodes);
     for node in &dag.nodes {
         if node.table == "user" {
@@ -203,11 +202,47 @@ async fn erase_user_with_principal_and_edges_unblocked_happy() {
                 .await
                 .unwrap_or_else(|e| panic!("delete {}:{}: {e}", node.table, node.record_id));
             }
-            _ => valence::apply_deletion_node(node, &system)
+            _ => valence::apply_deletion_node(node, system)
                 .await
                 .unwrap_or_else(|e| panic!("apply {node:?}: {e}")),
         }
     }
+    nodes
+}
+
+// ---- User erase ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn erase_user_with_principal_and_edges_unblocked_happy() {
+    let system = system().await;
+    let gid = team(&system).await;
+    let olive = user(&system, "olive");
+    service::add_group_owner_user(&gid, "erin", &olive)
+        .await
+        .expect("add erin as co-owner");
+    let pid = seed_permission(&system, &gid, "erin").await;
+    service::grant_permission_to_user(&pid, "erin", &olive)
+        .await
+        .expect("grant erin directly");
+    // Erin, as co-owner, adds Pat: a history row with Erin as actor.
+    seed_user("pat", "pat@example.test", &system).await;
+    service::add_group_member_user(&gid, "pat", &user(&system, "erin"))
+        .await
+        .expect("erin adds pat");
+    let erin_rows: Vec<RecordId> = history_rows(&system)
+        .await
+        .into_iter()
+        .filter(|row| {
+            row.actor()
+                .and_then(|a| valence::extract_id_from_record(a).ok())
+                .as_deref()
+                == Some("erin")
+        })
+        .filter_map(|row| row.id().cloned())
+        .collect();
+    assert!(!erin_rows.is_empty(), "erin wrote no history");
+
+    let nodes = erase_user(&system, "erin").await;
 
     let principal = valence::get_record(
         system
@@ -250,6 +285,20 @@ async fn erase_user_with_principal_and_edges_unblocked_happy() {
         "created_by should be cleared, got {:?}",
         permission.created_by()
     );
+
+    // Erin's history rows stay, with the actor cleared.
+    let rows = history_rows(&system).await;
+    for id in &erin_rows {
+        let row = rows
+            .iter()
+            .find(|row| row.id() == Some(id))
+            .unwrap_or_else(|| panic!("history row {id:?} deleted by erase; DAG nodes: {nodes}"));
+        assert!(
+            row.actor().is_none(),
+            "history row {id:?} keeps actor {:?}",
+            row.actor()
+        );
+    }
 }
 
 // ---- Owner removing themselves --------------------------------------------------------------
