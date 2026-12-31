@@ -649,6 +649,44 @@ async fn managed_group_members_refused_for_owner_and_super_user_sad() {
     );
 }
 
+fn group_request(group_id: &str) -> gauge::types::PermissionRequestCreateInput {
+    gauge::types::PermissionRequestCreateInput {
+        target_kind: gauge::types::PermissionRequestTargetKind::Group,
+        target_id: group_id.to_string(),
+        reason: "I work on this team".to_string(),
+        on_behalf_of: None,
+    }
+}
+
+#[tokio::test]
+async fn access_request_to_managed_group_refused_up_front_sad() {
+    let system = system().await;
+    seed_team_group(&system, "dana").await;
+    seed_user("erin", "erin@example.test", &system).await;
+    let erin = user(&system, "erin");
+
+    assert_managed_refusal(
+        &service::create_permission_request(group_request("polaron_team_ops"), &erin)
+            .await
+            .expect_err("request to a managed group"),
+    );
+    assert!(
+        service::list_permission_requests_for_actor(&erin)
+            .await
+            .expect("list own requests")
+            .is_empty(),
+        "no request row is left behind"
+    );
+
+    // An unmanaged group still takes requests.
+    service::create_managed_group("plain", "Plain", "", Some("alice"), None, None, &system)
+        .await
+        .expect("plain group");
+    service::create_permission_request(group_request("plain"), &erin)
+        .await
+        .expect("request to an unmanaged group");
+}
+
 #[tokio::test]
 async fn managed_group_members_follow_the_system_sync_happy() {
     let system = system().await;

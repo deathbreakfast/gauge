@@ -336,6 +336,9 @@ pub async fn create_permission_request(
                 .ok_or_else(|| {
                     super::GaugeServiceError::not_found("permission_group", &input.target_id)
                 })?;
+            // Only the managing product's System sync can add members to a managed group, so
+            // nobody could approve this request.
+            super::membership::refuse_managed_member_edit(&group, v)?;
             if let Some(service_user) = &on_behalf_of {
                 if service_user_in_group(v, &input.target_id, service_user).await? {
                     return Err(super::GaugeServiceError::validation(

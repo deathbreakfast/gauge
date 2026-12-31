@@ -216,11 +216,17 @@ async fn group_has_user_raw(
 
     while let Some(current) = queue.pop() {
         let current_id = model_pk_id(current.id());
-        if !visited.insert(current_id) {
+        if !visited.insert(current_id.clone()) {
             continue;
         }
 
-        for owner in current.get_owners_record_ids(v, valence::use_!(r"When **Gauge** needs the **owners of a permission group**, we **follow the owner edges** so the product can show owners on the group detail or decide who may edit. Editors see that list; access checks use it only to allow or deny.")).await? {
+        for owner in crate::bundle_admin::owners_for_access(
+            &current_id,
+            current.get_owners_record_ids(v, valence::use_!(r"When **Gauge** needs the **owners of a permission group**, we **follow the owner edges** so the product can show owners on the group detail or decide who may edit. Editors see that list; access checks use it only to allow or deny.")).await?,
+            v,
+        )
+        .await?
+        {
             if principal_is_user_match(&owner, user_ids, v, &mut queue).await? {
                 return Ok(true);
             }

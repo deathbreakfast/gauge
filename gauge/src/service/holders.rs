@@ -69,7 +69,12 @@ pub async fn list_permission_holders(
         if !visited.insert(model_pk_id(group.id())) {
             continue;
         }
-        let owners = group.get_owners_record_ids(v, valence::use_!(r"When a **service** needs **everyone who holds a permission**, **Gauge** **follows a holding group's owner edges**, because group owners hold what the group holds. The service uses the ids to reach those people; nothing else is shown.")).await?;
+        let owners = crate::bundle_admin::owners_for_access(
+            &model_pk_id(group.id()),
+            group.get_owners_record_ids(v, valence::use_!(r"When a **service** needs **everyone who holds a permission**, **Gauge** **follows a holding group's owner edges**, because group owners hold what the group holds. The service uses the ids to reach those people; nothing else is shown.")).await?,
+            v,
+        )
+        .await?;
         let members = group.get_members_record_ids(v, valence::use_!(r"When a **service** needs **everyone who holds a permission**, **Gauge** **follows a holding group's member edges**, including nested groups. The service uses the ids to reach those people; nothing else is shown.")).await?;
         for principal in owners.iter().chain(&members) {
             collect_principal(principal, v, &mut holders, &mut groups).await?;
@@ -308,7 +313,12 @@ async fn collect_holders(
         if !visited.insert(model_pk_id(group.id())) {
             continue;
         }
-        let owners = group.get_owners_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **follows a holding group's owner edges**, because group owners hold what the group holds. They see each holder by name with how they got access.")).await?;
+        let owners = crate::bundle_admin::owners_for_access(
+            &model_pk_id(group.id()),
+            group.get_owners_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **follows a holding group's owner edges**, because group owners hold what the group holds. They see each holder by name with how they got access.")).await?,
+            v,
+        )
+        .await?;
         let members = group.get_members_record_ids(v, valence::use_!(r"When an owner or Gauge admin opens **who has access** to a permission, **Gauge** **follows a holding group's member edges**, including nested groups. They see each holder by name with how they got access.")).await?;
         for principal in owners.iter().chain(&members) {
             if let Some(child) = group_behind(principal, v).await? {

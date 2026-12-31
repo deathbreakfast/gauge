@@ -180,7 +180,12 @@ pub(super) async fn group_has_service_user_raw(
         if !visited.insert(model_pk_id(current.id())) {
             continue;
         }
-        let owners = current.get_owners_record_ids(v, valence::use_!(r"When a **service user** needs a **Gauge permission**, we **follow a group's owner edges** to find owner groups the service user might belong to. Used only to allow or deny the service user's request; nothing is shown.")).await?;
+        let owners = crate::bundle_admin::owners_for_access(
+            &model_pk_id(current.id()),
+            current.get_owners_record_ids(v, valence::use_!(r"When a **service user** needs a **Gauge permission**, we **follow a group's owner edges** to find owner groups the service user might belong to. Used only to allow or deny the service user's request; nothing is shown.")).await?,
+            v,
+        )
+        .await?;
         let members = current.get_members_record_ids(v, valence::use_!(r"When a **service user** needs a **Gauge permission**, we **follow a group's member edges** to see whether the service user, or a group it belongs to, is a member. Used only to allow or deny the service user's request; nothing is shown.")).await?;
         for principal in owners.iter().chain(members.iter()) {
             if principal.table() == SERVICE_USER_PRINCIPAL_TABLE {

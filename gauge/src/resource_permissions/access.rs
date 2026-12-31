@@ -15,7 +15,8 @@ use crate::broad_access::{BroadAccessError, BroadPrincipal, BROAD_PRINCIPAL_TABL
 use crate::generated::{Permission, PermissionGroup};
 use crate::service::helpers::{
     get_domain_raw, get_group_principal_raw, get_group_raw, get_permission_raw,
-    get_user_principal_raw, group_principal_id, user_principal_id,
+    get_user_principal_raw, group_has_owner_user, group_principal_id, user_id_candidates,
+    user_principal_id,
 };
 use crate::service::{self, GaugeServiceError};
 use crate::types::PrincipalKind;
@@ -246,7 +247,9 @@ struct Bundle {
 }
 
 impl Bundle {
-    /// Load the bundle and check the caller may change it (Maintain, Super User, or System).
+    /// Load the bundle and check the caller may change it (Maintain, Super User, System, or an
+    /// owner of its owners group, which on a bundle seeded for a group includes the members
+    /// of its admin group).
     async fn load(
         v: &Valence,
         kind: ResourceKindDescriptor,
@@ -287,7 +290,24 @@ impl Bundle {
             .map_err(err)?
             || crate::super_user::actor_is_super_user(v)
                 .await
-                .map_err(err)?;
+                .map_err(err)?
+            || match v.actor().user_id() {
+                // Owners of the bundle's owners group edit it without holding Maintain. On a
+                // bundle seeded for a group that includes every member of its admin group,
+                // who holds no action on the resource.
+                Some(user_id) => match get_group_raw(&owners_group_id(kind, &resource_id), v)
+                    .await
+                    .map_err(err)?
+                {
+                    Some(owners_group) => {
+                        group_has_owner_user(&owners_group, &user_id_candidates(user_id), v)
+                            .await
+                            .map_err(err)?
+                    }
+                    None => false,
+                },
+                None => false,
+            };
         if !may_maintain {
             log::warn!(
                 target: "gauge.write_guard",
