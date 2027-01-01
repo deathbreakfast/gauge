@@ -2435,7 +2435,22 @@ async fn reseeding_an_old_group_bundle_takes_back_the_admin_group_grants_happy()
 async fn deleting_the_admin_group_removes_its_bundle_admin_row_happy() {
     let system = system_valence().await;
     seed_admin_job_bundle(&system).await;
-    let owners = gauge::resource_permissions::owners_group_id(JOB, "nightly");
+    // The deletion graph refuses ids with dots, so this bundle gets an admin group without.
+    common::seed_group_with_owner(&system, "job_admins_two", "admin_lead").await;
+    service::add_group_member_user("job_admins_two", "amy", &system)
+        .await
+        .expect("amy joins the second admin group");
+    ensure_resource_permission_bundle_for_group(
+        &system,
+        JOB,
+        "weekly",
+        "Weekly",
+        &[],
+        "job_admins_two",
+    )
+    .await
+    .expect("seed second group bundle");
+    let owners = gauge::resource_permissions::owners_group_id(JOB, "weekly");
 
     // The group's principal Restrict-blocks the group delete, so it goes first. Its id holds a
     // colon, which the deletion graph refuses, so it's removed from the backend directly (as
@@ -2446,17 +2461,17 @@ async fn deleting_the_admin_group_removes_its_bundle_admin_row_happy() {
     valence::delete_record(
         backend.as_ref(),
         "permission_group_principal",
-        "permission_group:test.job.admins",
+        "permission_group:job_admins_two",
         valence::use_!(r"**Test:** Delete the admin group's **principal row** for `resource_permissions_integration` so the suite can delete the group. CI and developers running the suite only."),
     )
     .await
     .expect("delete admin group principal");
     valence::read_cache::invalidate(
         "permission_group_principal",
-        "permission_group:test.job.admins",
+        "permission_group:job_admins_two",
     );
     gauge::generated::PermissionGroup::delete_now(
-        "test.job.admins",
+        "job_admins_two",
         &system,
         valence::use_!(r"**Test:** Delete the **admin group** for `resource_permissions_integration` so the suite can check its bundle admin row goes with it. CI and developers running the suite only."),
     )
@@ -2474,7 +2489,7 @@ async fn deleting_the_admin_group_removes_its_bundle_admin_row_happy() {
         &set_principal_role(
             &user_valence(&system, "amy"),
             JOB,
-            "nightly",
+            "weekly",
             (PrincipalKind::User, "bob"),
             Role::Run,
         )
