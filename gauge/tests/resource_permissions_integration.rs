@@ -2437,14 +2437,24 @@ async fn deleting_the_admin_group_removes_its_bundle_admin_row_happy() {
     seed_admin_job_bundle(&system).await;
     let owners = gauge::resource_permissions::owners_group_id(JOB, "nightly");
 
-    // The group's principal Restrict-blocks the group delete, so it goes first.
-    gauge::generated::PermissionGroupPrincipal::delete_now(
+    // The group's principal Restrict-blocks the group delete, so it goes first. Its id holds a
+    // colon, which the deletion graph refuses, so it's removed from the backend directly (as
+    // bundle teardown does).
+    let backend = system
+        .backend_for_table("permission_group_principal")
+        .expect("principal backend");
+    valence::delete_record(
+        backend.as_ref(),
+        "permission_group_principal",
         "permission_group:test.job.admins",
-        &system,
         valence::use_!(r"**Test:** Delete the admin group's **principal row** for `resource_permissions_integration` so the suite can delete the group. CI and developers running the suite only."),
     )
     .await
     .expect("delete admin group principal");
+    valence::read_cache::invalidate(
+        "permission_group_principal",
+        "permission_group:test.job.admins",
+    );
     gauge::generated::PermissionGroup::delete_now(
         "test.job.admins",
         &system,
