@@ -18,7 +18,9 @@ use std::collections::HashSet;
 
 use valence::{RecordId, Valence};
 
-use crate::generated::{PermissionGroup, PermissionGroupPrincipal, PermissionUserPrincipal};
+use crate::generated::{
+    PermissionBundleAdmin, PermissionGroup, PermissionGroupPrincipal, PermissionUserPrincipal,
+};
 
 /// Valence table holding one row per group-seeded bundle, keyed by its owners group id.
 pub const BUNDLE_ADMIN_TABLE: &str = "permission_bundle_admin";
@@ -57,11 +59,11 @@ pub async fn admin_group_of(owners_group_id: &str, v: &Valence) -> anyhow::Resul
             ))
         }
     }
-    Ok(row
-        .get("admin_group_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
-        .filter(|id| !id.is_empty()))
+    let admin: PermissionBundleAdmin = serde_json::from_value(row)
+        .map_err(|e| anyhow::anyhow!("decode {BUNDLE_ADMIN_TABLE}:{owners_group_id}: {e}"))?;
+    let admin_group = valence::extract_id_from_record(admin.admin_group())
+        .map_err(|e| anyhow::anyhow!("{BUNDLE_ADMIN_TABLE}:{owners_group_id} admin_group: {e}"))?;
+    Ok(Some(admin_group))
 }
 
 /// The group id behind a `permission_group_principal` record, read raw.
@@ -76,7 +78,9 @@ async fn group_id_of_principal(
         return Ok(None);
     };
     let principal: PermissionGroupPrincipal = serde_json::from_value(row)?;
-    Ok(valence::extract_id_from_record(principal.group()).ok())
+    let group_id = valence::extract_id_from_record(principal.group())
+        .map_err(|e| anyhow::anyhow!("permission_group_principal group id: {e}"))?;
+    Ok(Some(group_id))
 }
 
 /// `owners` (the owner edges of group `group_id`) without the edge to its bundle admin group.
@@ -132,8 +136,9 @@ pub async fn admin_member_counts_as_owner(
                 "permission_user_principal" => {
                     if let Some(row) = raw_json("permission_user_principal", member.id(), v).await? {
                         let principal: PermissionUserPrincipal = serde_json::from_value(row)?;
-                        let uid =
-                            valence::extract_id_from_record(principal.user()).unwrap_or_default();
+                        let uid = valence::extract_id_from_record(principal.user()).map_err(
+                            |e| anyhow::anyhow!("permission_user_principal user id: {e}"),
+                        )?;
                         if user_ids.iter().any(|id| id == &uid) {
                             return Ok(true);
                         }

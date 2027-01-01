@@ -573,8 +573,11 @@ async fn record_bundle_admin(
             .await
             .map_err(|e| map_err(kind, resource_id, "revoke_admin_group_grant", e))?;
     }
-    let row = PermissionBundleAdmin::new(admin_group_id.to_string())
-        .map_err(|e| map_err(kind, resource_id, "new_bundle_admin", e))?;
+    let row = PermissionBundleAdmin::new(
+        RecordId::new("permission_group", own_id),
+        RecordId::new("permission_group", admin_group_id),
+    )
+    .map_err(|e| map_err(kind, resource_id, "new_bundle_admin", e))?;
     PermissionBundleAdmin::upsert(own_id, row, system, valence::use_!(r"When a **host seeds a resource permission bundle for a group**, we **save which group administers the bundle** so that group's members can change its roles. Used only during host boot; nobody sees the row."))
         .await
         .map_err(|e| map_err(kind, resource_id, "upsert_bundle_admin", e))?;

@@ -38,11 +38,35 @@ valence_schema! {
                 primary_key: true,
                 required: true,
             },
+            // The owners group this row belongs to (same id as the row).
+            owners_group: {
+                r#type: FieldType::Record("permission_group"),
+                required: true,
+            },
             // Group whose members (nested member groups included) count as owners of the
             // owners group for edits. Membership grants no access to the resource itself.
-            admin_group_id: {
-                r#type: FieldType::String,
+            admin_group: {
+                r#type: FieldType::Record("permission_group"),
                 required: true,
+            },
+        ],
+
+        // Deleting either group removes the row, so a later group or bundle that reuses the
+        // id never inherits the old admin group's edit rights.
+        connections: [
+            owners_group: {
+                table: "permission_group",
+                cardinality: HasOne,
+                required: true,
+                on_delete: Cascade,
+                model: "crate::generated::PermissionGroup",
+            },
+            admin_group: {
+                table: "permission_group",
+                cardinality: HasOne,
+                required: true,
+                on_delete: Cascade,
+                model: "crate::generated::PermissionGroup",
             },
         ],
     }
