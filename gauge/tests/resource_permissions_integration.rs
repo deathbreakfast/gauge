@@ -2389,7 +2389,7 @@ async fn reseeding_an_old_group_bundle_takes_back_the_admin_group_grants_happy()
             .is_some(),
         "the seed records the admin group"
     );
-    gauge::generated::PermissionBundleAdmin::delete(&owners, &system, valence::use_!(r"**Test:** Delete the **bundle admin row** for `resource_permissions_integration` so the suite can stage an old seed. CI and developers running the suite only."))
+    gauge::generated::PermissionBundleAdmin::delete_now(&owners, &system, valence::use_!(r"**Test:** Delete the **bundle admin row** for `resource_permissions_integration` so the suite can stage an old seed. CI and developers running the suite only."))
         .await
         .expect("delete admin row");
     for action in JOB.actions {

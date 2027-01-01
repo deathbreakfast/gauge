@@ -44,6 +44,19 @@ pub async fn admin_group_of(owners_group_id: &str, v: &Valence) -> anyhow::Resul
     let Some(row) = raw_json(BUNDLE_ADMIN_TABLE, owners_group_id, v).await? else {
         return Ok(None);
     };
+    // A row on its way out (pending deletion) hands out no edit rights.
+    let bare = valence::ownership::normalize_record_id_for_ownership(owners_group_id);
+    match valence::ownership::OwnershipService::pending_deletion_gate(BUNDLE_ADMIN_TABLE, &bare, v)
+        .await
+    {
+        Ok(()) => {}
+        Err(valence::Error::PendingDeletion(_)) => return Ok(None),
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "ownership gate for {BUNDLE_ADMIN_TABLE}:{owners_group_id}: {e}"
+            ))
+        }
+    }
     Ok(row
         .get("admin_group_id")
         .and_then(serde_json::Value::as_str)
