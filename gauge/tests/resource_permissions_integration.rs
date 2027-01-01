@@ -2331,7 +2331,7 @@ async fn admin_member_self_grant_is_recorded_with_them_as_actor_happy() {
     .expect("list history");
     assert!(
         history.iter().any(|entry| {
-            entry.action == "grant_user"
+            entry.action == "granted_users"
                 && entry
                     .actor_user_id
                     .as_deref()
@@ -2343,6 +2343,35 @@ async fn admin_member_self_grant_is_recorded_with_them_as_actor_happy() {
         }),
         "the self-grant is in the permission's history with amy as actor: {history:?}"
     );
+}
+
+/// Write the allowed-principal edge from a `nightly` job permission to `test.job.admins` as
+/// System, the way a seed from before admin rows existed did.
+async fn grant_admins_directly(system: &valence::Valence, action: ResourceAction) {
+    let permission = gauge::generated::Permission::get(
+        &gauge::resource_permissions::permission_record_id(JOB, "nightly", action),
+        system,
+        valence::use_!(r"**Test:** Fixture **Permission** load for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+    )
+    .await
+    .expect("get permission")
+    .expect("permission exists");
+    let principal = gauge::generated::PermissionGroupPrincipal::get(
+        "permission_group:test.job.admins",
+        system,
+        valence::use_!(r"**Test:** Fixture **Permission Group Principal** load for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+    )
+    .await
+    .expect("get group principal")
+    .expect("admin group principal exists");
+    permission
+        .relate_to_allowed_principal_record(
+            principal.id().expect("principal id"),
+            system,
+            valence::use_!(r"**Test:** Fixture grant edge for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+        )
+        .await
+        .expect("grant the admin group");
 }
 
 #[tokio::test]
@@ -2364,13 +2393,7 @@ async fn reseeding_an_old_group_bundle_takes_back_the_admin_group_grants_happy()
         .await
         .expect("delete admin row");
     for action in JOB.actions {
-        service::grant_permission_to_group(
-            &gauge::resource_permissions::permission_record_id(JOB, "nightly", *action),
-            "test.job.admins",
-            &system,
-        )
-        .await
-        .expect("old seed grant");
+        grant_admins_directly(&system, *action).await;
     }
     assert!(!job_actions(&system, "amy", "nightly").await.is_empty());
 
@@ -2390,13 +2413,8 @@ async fn reseeding_an_old_group_bundle_takes_back_the_admin_group_grants_happy()
     );
 
     // Grants made after the upgrade survive later seeds.
-    service::grant_permission_to_group(
-        &gauge::resource_permissions::permission_record_id(JOB, "nightly", ResourceAction::View),
-        "test.job.admins",
-        &system,
-    )
-    .await
-    .expect("owner grants the admin group View on purpose");
+    // A grant made on purpose after the upgrade.
+    grant_admins_directly(&system, ResourceAction::View).await;
     ensure_resource_permission_bundle_for_group(
         &system,
         JOB,
