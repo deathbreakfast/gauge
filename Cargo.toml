@@ -199,3 +199,9 @@ orbital-tree = { git = "https://github.com/unified-field-dev/orbital", branch = 
 orbital-scheduler = { git = "https://github.com/unified-field-dev/orbital", branch = "main" }
 orbital-motion = { git = "https://github.com/unified-field-dev/orbital", branch = "main" }
 orbital-history = { git = "https://github.com/unified-field-dev/orbital", branch = "main" }
+
+# Email invites (lepton_identity::invites) until they reach unified-field-dev lepton main.
+[patch."https://github.com/unified-field-dev/lepton"]
+lepton = { git = "https://github.com/deathbreakfast/lepton", branch = "agent/finance-fub-7d09-fu1" }
+lepton-identity = { git = "https://github.com/deathbreakfast/lepton", branch = "agent/finance-fub-7d09-fu1" }
+lepton-host-adapter = { git = "https://github.com/deathbreakfast/lepton", branch = "agent/finance-fub-7d09-fu1" }

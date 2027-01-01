@@ -24,6 +24,8 @@ use crate::side_effects::history_logger::PermissionHistoryWriter;
 #[cfg(feature = "ssr")]
 use crate::side_effects::permission_request_notifier::PermissionRequestNotifier;
 #[cfg(feature = "ssr")]
+use lepton_identity::invites::INVITE_EMAIL_HOLDER;
+#[cfg(feature = "ssr")]
 use valence::privacy_policies::common::{AUTHENTICATED, BLOCK_ALL, PUBLIC_READ, SYSTEM_ONLY};
 #[cfg(feature = "ssr")]
 use valence::privacy_policies::owner::{OWNER_BY_ID, OWNER_BY_USER_FIELD};

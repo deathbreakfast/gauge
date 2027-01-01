@@ -2845,7 +2845,7 @@ dependencies = [
 [[package]]
 name = "lepton"
 version = "0.1.0"
-source = "git+https://github.com/unified-field-dev/lepton?branch=main#87014fa637c36732fc7a578dbf7a01f78d964847"
+source = "git+https://github.com/deathbreakfast/lepton?branch=agent%2Ffinance-fub-7d09-fu1#42ccd8c0e02711ded7c0ebc0ffc5d3e4e189d343"
 dependencies = [
  "lepton-host-adapter",
 ]
@@ -2853,7 +2853,7 @@ dependencies = [
 [[package]]
 name = "lepton-host-adapter"
 version = "0.1.0"
-source = "git+https://github.com/unified-field-dev/lepton?branch=main#87014fa637c36732fc7a578dbf7a01f78d964847"
+source = "git+https://github.com/deathbreakfast/lepton?branch=agent%2Ffinance-fub-7d09-fu1#42ccd8c0e02711ded7c0ebc0ffc5d3e4e189d343"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2886,7 +2886,7 @@ dependencies = [
 [[package]]
 name = "lepton-identity"
 version = "0.1.0"
-source = "git+https://github.com/unified-field-dev/lepton?branch=main#87014fa637c36732fc7a578dbf7a01f78d964847"
+source = "git+https://github.com/deathbreakfast/lepton?branch=agent%2Ffinance-fub-7d09-fu1#42ccd8c0e02711ded7c0ebc0ffc5d3e4e189d343"
 dependencies = [
  "anyhow",
  "argon2",
@@ -2897,6 +2897,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
  "tracing",
  "uf-valence",
  "uf-valence-codegen",

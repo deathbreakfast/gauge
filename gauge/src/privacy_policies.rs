@@ -134,6 +134,10 @@ const NEW_GROUP_HISTORY_WINDOW: chrono::Duration = chrono::Duration::seconds(30)
 /// A self-removal row is also allowed: the actor dropping their own member, owner or
 /// direct-grant edge, written while that edge still exists (see `self_removal_row`).
 ///
+/// An invite claim row is also allowed: the actor swapping an `invite:<hash>` placeholder for
+/// themselves on a permission's allow list or a group's owners, while that edge still exists
+/// and their verified primary email hashes to `<hash>` (see `invite_claim_row`).
+///
 /// `defer_to_edge` evaluates the source's Update policy, and a group's or domain's creation
 /// history is written inside its `create`, before the creator's owner edge exists. The
 /// creator is therefore not yet an owner; the ownerless exception covers that one entry and
@@ -148,7 +152,7 @@ impl PolicyEvaluator for HistoryAppend {
     }
 
     fn description(&self) -> Option<&'static str> {
-        Some("Allow history create when the actor can update the source, logs a new group's or domain's creation, or logs the actor leaving")
+        Some("Allow history create when the actor can update the source, logs a new group's or domain's creation, logs the actor leaving, or logs the actor claiming an email invite sent to them")
     }
 
     async fn evaluate(
@@ -169,6 +173,9 @@ impl PolicyEvaluator for HistoryAppend {
             return Ok(false);
         };
         if self_removal_row(record, &table, &id, &actor, v).await? {
+            return Ok(true);
+        }
+        if invite_claim_row(record, &table, &id, &actor, v).await? {
             return Ok(true);
         }
         let source = serde_json::json!({ "id": format!("{table}:{id}") });
@@ -297,6 +304,79 @@ async fn self_removal_row(
         let principal = valence::RecordId::new("permission_user_principal", format!("user:{c}"));
         targets.contains(&principal)
     }))
+}
+
+/// Prefix of the `old_value` a claim history row names: `invite:<email hash>`.
+pub const INVITE_CLAIM_PREFIX: &str = "invite:";
+
+/// Table of the placeholder principal an email invite grants to.
+pub const INVITE_PRINCIPAL_TABLE: &str = "permission_invite_principal";
+
+/// Edge behind a claim history row, by its source table and `field_name`.
+fn invite_claim_edge(table: &str, field: &str) -> Option<&'static str> {
+    match (table, field) {
+        ("permission", "granted_users") => Some("permission_allowed_principal"),
+        ("permission_group", "owner_users") => Some("permission_group_owner_principal"),
+        _ => None,
+    }
+}
+
+/// `true` when `record` logs the actor claiming an email invite: it swaps `invite:<hash>`
+/// for the actor's own id, the actor wrote it, the invite's edge on the source still exists,
+/// and the actor's verified primary email hashes to `<hash>`. Claims write their history
+/// before the edges change, so a caller can't log a claim for an invite that isn't theirs
+/// or no longer exists.
+async fn invite_claim_row(
+    record: &serde_json::Value,
+    table: &str,
+    id: &str,
+    actor: &Actor,
+    v: &Valence,
+) -> valence::Result<bool> {
+    let field = record
+        .get("field_name")
+        .and_then(|f| f.as_str())
+        .unwrap_or_default();
+    let Some(edge) = invite_claim_edge(table, field) else {
+        return Ok(false);
+    };
+    let Some(hash) = record
+        .get("old_value")
+        .and_then(|o| o.as_str())
+        .and_then(|old| old.strip_prefix(INVITE_CLAIM_PREFIX))
+    else {
+        return Ok(false);
+    };
+    let candidates = actor_candidates(actor);
+    let to_actor = record
+        .get("new_value")
+        .and_then(|n| n.as_str())
+        .is_some_and(|new| candidates.iter().any(|c| c == new));
+    let by_actor = record
+        .get("actor")
+        .and_then(target_table_and_id)
+        .is_some_and(|(_, row_actor)| candidates.contains(&row_actor));
+    let Some(user_id) = actor.user_id() else {
+        return Ok(false);
+    };
+    if !(to_actor && by_actor) {
+        return Ok(false);
+    }
+    if lepton_identity::invites::verified_primary_email_hash_raw(user_id, v)
+        .await?
+        .as_deref()
+        != Some(hash)
+    {
+        return Ok(false);
+    }
+    let backend = v
+        .backend_for_table(table)
+        .map_err(|e| Error::Privacy(format!("Policy backend lookup failed for {table}: {e}")))?;
+    let targets = backend
+        .get_edge_targets(&valence::RecordId::new(table, id), edge)
+        .await
+        .map_err(|e| Error::Privacy(format!("Policy edge lookup failed for {table}:{id}: {e}")))?;
+    Ok(targets.contains(&valence::RecordId::new(INVITE_PRINCIPAL_TABLE, hash)))
 }
 
 /// Allow permission-request **update** (decide) when the actor maintains the request target.
