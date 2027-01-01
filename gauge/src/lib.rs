@@ -878,6 +878,8 @@ mod actor_guard;
 #[cfg(feature = "ssr")]
 pub mod broad_access;
 #[cfg(feature = "ssr")]
+mod bundle_admin;
+#[cfg(feature = "ssr")]
 pub mod gluon_operator_groups;
 #[cfg(feature = "ssr")]
 pub mod manifest_sync;

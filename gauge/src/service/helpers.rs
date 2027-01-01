@@ -718,11 +718,17 @@ pub async fn group_has_user(
 
     while let Some(current) = queue.pop() {
         let current_id = record_pk_id(current.id());
-        if !visited.insert(current_id) {
+        if !visited.insert(current_id.clone()) {
             continue;
         }
 
-        for owner in current.get_owners_record_ids(v, valence::use_!(r"When **Gauge** needs the **owners of a permission group**, we **follow the owner edges** so the product can show owners on the group detail or decide who may edit. Editors see that list; access checks use it only to allow or deny.")).await? {
+        for owner in crate::bundle_admin::owners_for_access(
+            &current_id,
+            current.get_owners_record_ids(v, valence::use_!(r"When **Gauge** needs the **owners of a permission group**, we **follow the owner edges** so the product can show owners on the group detail or decide who may edit. Editors see that list; access checks use it only to allow or deny.")).await?,
+            v,
+        )
+        .await?
+        {
             let owner_id = owner.id().to_string();
             match principal_kind_from_record(&owner) {
                 Some(PrincipalKind::User) => {
@@ -800,6 +806,10 @@ pub async fn group_has_owner_user(
     let mut queue = vec![group.clone()];
     while let Some(current) = queue.pop() {
         let current_id = record_pk_id(current.id());
+        // On a group-seeded bundle's owners group, the admin group's members count as owners.
+        if crate::bundle_admin::admin_member_counts_as_owner(&current_id, user_ids, v).await? {
+            return Ok(true);
+        }
         if !visited.insert(current_id) {
             continue;
         }

@@ -6,7 +6,9 @@ use chrono::Utc;
 use log::{debug, info};
 use valence::{Actor, Model, RecordId, StringPredicate, Valence};
 
-use crate::generated::{Permission, PermissionDomain, PermissionGroup, PermissionUserPrincipal};
+use crate::generated::{
+    Permission, PermissionBundleAdmin, PermissionDomain, PermissionGroup, PermissionUserPrincipal,
+};
 
 use super::default_groups::{ensure_group_principal, grant_named_permission_to_group};
 use super::error::ResourcePermissionError;
@@ -14,6 +16,7 @@ use super::kinds::{
     domain_id, normalize_id_fragment, owners_group_id, permission_name, permission_record_id,
     ResourceAction, ResourceKindDescriptor,
 };
+use super::revoke_umbrella_grants::revoke_group_from_permission;
 use super::spec::{ResourcePermissionBundle, ResourcePermissionSpec};
 
 fn as_system(v: &Valence, operation: &str) -> Valence {
@@ -546,20 +549,61 @@ where
     })
 }
 
+/// Record `admin_group_id` as the admin group of the bundle whose owners group is `own_id`.
+///
+/// No row for this group yet means the bundle is new, or an earlier Gauge seeded it with
+/// every action granted straight to the admin group. Those grants are taken back (a no-op on
+/// a new bundle) before the row is written, so later runs leave grants owners make alone.
+async fn record_bundle_admin(
+    system: &Valence,
+    kind: &ResourceKindDescriptor,
+    resource_id: &str,
+    own_id: &str,
+    admin_group_id: &str,
+) -> Result<(), ResourcePermissionError> {
+    let recorded = crate::bundle_admin::admin_group_of(own_id, system)
+        .await
+        .map_err(|e| map_err(kind, resource_id, "get_bundle_admin", e))?;
+    if recorded.as_deref() == Some(admin_group_id) {
+        return Ok(());
+    }
+    for action in kind.actions {
+        let perm_id = permission_record_id(*kind, resource_id, *action);
+        revoke_group_from_permission(system, &perm_id, admin_group_id)
+            .await
+            .map_err(|e| map_err(kind, resource_id, "revoke_admin_group_grant", e))?;
+    }
+    let row = PermissionBundleAdmin::new(
+        RecordId::new("permission_group", own_id),
+        RecordId::new("permission_group", admin_group_id),
+    )
+    .map_err(|e| map_err(kind, resource_id, "new_bundle_admin", e))?;
+    PermissionBundleAdmin::upsert(own_id, row, system, valence::use_!(r"When a **host seeds a resource permission bundle for a group**, we **save which group administers the bundle** so that group's members can change its roles. Used only during host boot; nobody sees the row."))
+        .await
+        .map_err(|e| map_err(kind, resource_id, "upsert_bundle_admin", e))?;
+    Ok(())
+}
+
 /// Idempotently ensure the permission bundle for a resource that has no human
-/// maintainer, and grant its actions to an existing group.
+/// maintainer, and make an existing group its admin group.
 ///
 /// For control-plane seeds that run as System before any user exists (for
 /// example a secret sealed from env at host boot). [`ensure_resource_permission_bundle`]
 /// needs a real user as maintainer; this variant makes the bundle's owners group
-/// hold the actions and grants the same actions to `grant_group_id`, so members
-/// of that group can use the resource through their own session without any
-/// elevation.
+/// hold the actions and makes `grant_group_id` an owner of that owners group. Its role on
+/// the bundle reads as Owner (the default owner on the resource's access card).
 ///
-/// `grant_group_id` is also made an owner of the bundle's owners group, so the bundle has
-/// an owner and the group's owners can change who can act on the resource
-/// ([`super::set_principal_role`]) under their own session. Its role on the bundle reads as
-/// Owner (the default owner on the resource's access card).
+/// Every member of `grant_group_id`, nested member groups included, counts as an owner of
+/// the bundle for edits: they can change who can act on the resource
+/// ([`super::set_principal_role`]) under their own session. Owning the bundle gives no
+/// access to the resource itself. An admin who wants to use it gives themselves (or anyone)
+/// a role like any other owner would, and that grant is recorded in the permission's
+/// history with them as the actor. This applies only to bundles seeded here; elsewhere in
+/// Gauge a group that owns a group gives edit rights to its owners, not its members.
+///
+/// A bundle seeded by an earlier Gauge granted its actions straight to `grant_group_id`.
+/// The first run on such a bundle takes those grants back; later runs leave the grants
+/// owners make alone.
 ///
 /// `actions` empty means the kind's default actions. Umbrella grants are not
 /// applied here, so a kind with [`UmbrellaPolicy::None`](super::UmbrellaPolicy)
@@ -647,7 +691,6 @@ where
     }
     ensure_group_owned_by_group(system, &kind, &resource_id, &own_id, grant_group_id).await?;
     ensure_domain_owned_by_owners_group(system, &kind, &resource_id, &dom_id, &own_id).await?;
-
     let mut permission_names = HashMap::new();
     for action in actions {
         let name = ensure_permission_row(
@@ -662,9 +705,9 @@ where
         )
         .await?;
         grant_named_permission_to_group(system, &own_id, &name).await?;
-        grant_named_permission_to_group(system, grant_group_id, &name).await?;
         permission_names.insert(action.as_str().to_string(), name);
     }
+    record_bundle_admin(system, &kind, &resource_id, &own_id, grant_group_id).await?;
 
     Ok(ResourcePermissionBundle {
         domain_id: dom_id,
@@ -902,6 +945,17 @@ pub async fn delete_resource_permission_bundle(
 
     delete_permission_group_row(&system, &own_id, &kind, &resource_id).await?;
     debug!("[permission] deleted owners group id={own_id}");
+
+    // A group-seeded bundle's admin row is keyed by the owners group; absent otherwise.
+    delete_entity_now(
+        crate::bundle_admin::BUNDLE_ADMIN_TABLE,
+        &own_id,
+        &system,
+        &kind,
+        &resource_id,
+        "delete_bundle_admin",
+    )
+    .await?;
 
     delete_entity_now(
         "permission_domain",

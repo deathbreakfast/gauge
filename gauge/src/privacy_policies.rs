@@ -674,6 +674,10 @@ async fn group_has_recursive_owner(
 
     while let Some(current) = queue.pop() {
         let current_id = model_pk_id(current.id());
+        // On a group-seeded bundle's owners group, the admin group's members count as owners.
+        if crate::bundle_admin::admin_member_counts_as_owner(&current_id, user_ids, v).await? {
+            return Ok(true);
+        }
         if !visited.insert(current_id) {
             continue;
         }

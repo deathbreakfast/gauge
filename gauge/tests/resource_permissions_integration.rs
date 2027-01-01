@@ -1338,9 +1338,16 @@ async fn group_owned_bundle_lets_member_reveal_without_elevation_and_denies_stra
         "lepton-smtp-password",
         ResourceAction::Edit,
     );
+    // Membership in the admin group gives edit rights on the bundle, not access to the secret.
     let mv = user_valence(&system, member);
-    assert!(service::actor_can(&mv, &reveal).await?, "member reveals");
-    assert!(service::actor_can(&mv, &edit).await?, "member edits");
+    assert!(
+        !service::actor_can(&mv, &reveal).await?,
+        "admin member needs a role to reveal"
+    );
+    assert!(
+        !service::actor_can(&mv, &edit).await?,
+        "admin member needs a role to edit"
+    );
 
     let stranger = "not_in_group_u2";
     seed_user(stranger, "not_in_group_u2@example.test", &system).await;
@@ -2142,5 +2149,352 @@ async fn group_seeded_bundle_is_owned_by_the_group_happy() {
         )
         .await
         .expect_err("the admin group is the only owner"),
+    );
+}
+
+/// A job bundle seeded for `test.job.admins` (owned by `admin_lead`), whose members are `amy`
+/// directly and `nina` through the nested `test.job.oncall` group. `bob` is a bystander.
+async fn seed_admin_job_bundle(system: &valence::Valence) {
+    seed_resource_kind_catalog(
+        system,
+        JOB,
+        "rp_catalog_test_job",
+        "Test job create",
+        "rp_perm_create_test_jobs",
+    )
+    .await
+    .expect("seed job catalog");
+    common::seed_group_with_owner(system, "test.job.admins", "admin_lead").await;
+    common::seed_group_with_owner(system, "test.job.oncall", "admin_lead").await;
+    for user in ["amy", "nina", "bob", "auditor"] {
+        seed_user(user, &format!("{user}@example.test"), system).await;
+    }
+    service::add_group_member_user("test.job.admins", "amy", system)
+        .await
+        .expect("amy joins the admin group");
+    service::add_group_member_user("test.job.oncall", "nina", system)
+        .await
+        .expect("nina joins oncall");
+    service::add_group_member_group("test.job.admins", "test.job.oncall", system)
+        .await
+        .expect("oncall nests in the admin group");
+    ensure_resource_permission_bundle_for_group(
+        system,
+        JOB,
+        "nightly",
+        "Nightly",
+        &[],
+        "test.job.admins",
+    )
+    .await
+    .expect("seed group bundle");
+}
+
+#[tokio::test]
+async fn admin_group_members_edit_roles_on_seeded_bundle_happy() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+
+    set_principal_role(
+        &user_valence(&system, "amy"),
+        JOB,
+        "nightly",
+        (PrincipalKind::User, "bob"),
+        Role::Run,
+    )
+    .await
+    .expect("a direct member of the admin group sets a role");
+    assert_eq!(
+        job_actions(&system, "bob", "nightly").await,
+        vec![ResourceAction::View, ResourceAction::Run]
+    );
+
+    set_principal_role(
+        &user_valence(&system, "nina"),
+        JOB,
+        "nightly",
+        (PrincipalKind::User, "bob"),
+        Role::View,
+    )
+    .await
+    .expect("a nested member of the admin group changes a role");
+    assert_eq!(
+        job_actions(&system, "bob", "nightly").await,
+        vec![ResourceAction::View]
+    );
+
+    remove_principal(
+        &user_valence(&system, "amy"),
+        JOB,
+        "nightly",
+        (PrincipalKind::User, "bob"),
+    )
+    .await
+    .expect("an admin member removes a holder");
+    assert!(job_actions(&system, "bob", "nightly").await.is_empty());
+}
+
+#[tokio::test]
+async fn admin_group_members_get_no_access_to_the_resource_sad() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+
+    for user in ["amy", "nina", "admin_lead"] {
+        assert!(
+            job_actions(&system, user, "nightly").await.is_empty(),
+            "{user} holds nothing on the job through the admin group"
+        );
+        let view = permission_name(JOB, "nightly", ResourceAction::View);
+        assert!(
+            !gauge::actor_can_raw::actor_can_raw(&user_valence(&system, user), &view)
+                .await
+                .expect("actor_can_raw"),
+            "{user} can't view the job on the raw path either"
+        );
+    }
+}
+
+#[tokio::test]
+async fn admin_group_members_stay_owners_only_on_seeded_bundles_sad() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+    let amy = user_valence(&system, "amy");
+
+    // A plain group the admin group owns: its owners edit it, its members don't.
+    common::seed_group_with_owner(&system, "test.plain", "admin_lead").await;
+    service::add_group_owner_group("test.plain", "test.job.admins", &system)
+        .await
+        .expect("admin group owns the plain group");
+    let err = service::add_group_member_user("test.plain", "bob", &amy)
+        .await
+        .expect_err("a member of an owner group is not an owner");
+    assert!(
+        matches!(
+            err.downcast_ref::<service::GaugeServiceError>(),
+            Some(service::GaugeServiceError::NotAuthorized { .. })
+        ),
+        "expected NotAuthorized, got {err:#}"
+    );
+    service::add_group_member_user("test.plain", "bob", &user_valence(&system, "admin_lead"))
+        .await
+        .expect("the admin group's owner still edits it");
+
+    // A user-maintained bundle the admin group was made an owner of: same rule.
+    seed_job_bundle(&system, "weekly", "walt").await;
+    set_principal_role(
+        &user_valence(&system, "walt"),
+        JOB,
+        "weekly",
+        (PrincipalKind::Group, "test.job.admins"),
+        Role::Owner,
+    )
+    .await
+    .expect("walt shares ownership with the admin group");
+    assert_service_error(
+        &set_principal_role(&amy, JOB, "weekly", (PrincipalKind::User, "bob"), Role::Run)
+            .await
+            .expect_err("not a seeded bundle"),
+        |e| matches!(e, service::GaugeServiceError::NotAuthorized { .. }),
+    );
+}
+
+#[tokio::test]
+async fn admin_member_self_grant_is_recorded_with_them_as_actor_happy() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+
+    set_principal_role(
+        &user_valence(&system, "amy"),
+        JOB,
+        "nightly",
+        (PrincipalKind::User, "amy"),
+        Role::View,
+    )
+    .await
+    .expect("an admin member gives themselves a view role");
+    assert_eq!(
+        job_actions(&system, "amy", "nightly").await,
+        vec![ResourceAction::View]
+    );
+
+    common::seed_super_user_group_with_member(&system, "auditor").await;
+    let history = service::list_history(
+        &user_valence(&system, "auditor"),
+        Some("permission".to_string()),
+        Some(gauge::resource_permissions::permission_record_id(
+            JOB,
+            "nightly",
+            ResourceAction::View,
+        )),
+    )
+    .await
+    .expect("list history");
+    assert!(
+        history.iter().any(|entry| {
+            entry.action == "granted_users"
+                && entry
+                    .actor_user_id
+                    .as_deref()
+                    .is_some_and(|id| id == "amy" || id.ends_with(":amy"))
+                && entry
+                    .diffs
+                    .iter()
+                    .any(|d| d.new_value == serde_json::Value::String("amy".to_string()))
+        }),
+        "the self-grant is in the permission's history with amy as actor: {history:?}"
+    );
+}
+
+/// Write the allowed-principal edge from a `nightly` job permission to `test.job.admins` as
+/// System, the way a seed from before admin rows existed did.
+async fn grant_admins_directly(system: &valence::Valence, action: ResourceAction) {
+    let permission = gauge::generated::Permission::get(
+        &gauge::resource_permissions::permission_record_id(JOB, "nightly", action),
+        system,
+        valence::use_!(r"**Test:** Fixture **Permission** load for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+    )
+    .await
+    .expect("get permission")
+    .expect("permission exists");
+    let principal = gauge::generated::PermissionGroupPrincipal::get(
+        "permission_group:test.job.admins",
+        system,
+        valence::use_!(r"**Test:** Fixture **Permission Group Principal** load for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+    )
+    .await
+    .expect("get group principal")
+    .expect("admin group principal exists");
+    permission
+        .relate_to_allowed_principal_record(
+            principal.id().expect("principal id"),
+            system,
+            valence::use_!(r"**Test:** Fixture grant edge for `resource_permissions_integration` so the suite can stage an old seed's grants. CI and developers running the suite only."),
+        )
+        .await
+        .expect("grant the admin group");
+}
+
+#[tokio::test]
+async fn reseeding_an_old_group_bundle_takes_back_the_admin_group_grants_happy() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+    let owners = gauge::resource_permissions::owners_group_id(JOB, "nightly");
+
+    // Recreate a bundle seeded before admin rows existed: no row, and the admin group holds
+    // the actions directly.
+    assert!(
+        gauge::generated::PermissionBundleAdmin::get(&owners, &system, valence::use_!(r"**Test:** Load the **bundle admin row** for `resource_permissions_integration` so the suite can stage an old seed. CI and developers running the suite only."))
+            .await
+            .expect("get admin row")
+            .is_some(),
+        "the seed records the admin group"
+    );
+    gauge::generated::PermissionBundleAdmin::delete_now(&owners, &system, valence::use_!(r"**Test:** Delete the **bundle admin row** for `resource_permissions_integration` so the suite can stage an old seed. CI and developers running the suite only."))
+        .await
+        .expect("delete admin row");
+    for action in JOB.actions {
+        grant_admins_directly(&system, *action).await;
+    }
+    assert!(!job_actions(&system, "amy", "nightly").await.is_empty());
+
+    ensure_resource_permission_bundle_for_group(
+        &system,
+        JOB,
+        "nightly",
+        "Nightly",
+        &[],
+        "test.job.admins",
+    )
+    .await
+    .expect("reseed");
+    assert!(
+        job_actions(&system, "amy", "nightly").await.is_empty(),
+        "the old grants are gone"
+    );
+
+    // Grants made after the upgrade survive later seeds.
+    // A grant made on purpose after the upgrade.
+    grant_admins_directly(&system, ResourceAction::View).await;
+    ensure_resource_permission_bundle_for_group(
+        &system,
+        JOB,
+        "nightly",
+        "Nightly",
+        &[],
+        "test.job.admins",
+    )
+    .await
+    .expect("reseed again");
+    assert_eq!(
+        job_actions(&system, "amy", "nightly").await,
+        vec![ResourceAction::View]
+    );
+}
+
+#[tokio::test]
+async fn deleting_the_admin_group_removes_its_bundle_admin_row_happy() {
+    let system = system_valence().await;
+    seed_admin_job_bundle(&system).await;
+    // The deletion graph refuses ids with dots, so this bundle gets an admin group without.
+    common::seed_group_with_owner(&system, "job_admins_two", "admin_lead").await;
+    service::add_group_member_user("job_admins_two", "amy", &system)
+        .await
+        .expect("amy joins the second admin group");
+    ensure_resource_permission_bundle_for_group(
+        &system,
+        JOB,
+        "weekly",
+        "Weekly",
+        &[],
+        "job_admins_two",
+    )
+    .await
+    .expect("seed second group bundle");
+    let owners = gauge::resource_permissions::owners_group_id(JOB, "weekly");
+
+    // The group's principal Restrict-blocks the group delete, so it goes first. Its id holds a
+    // colon, which the deletion graph refuses, so it's removed from the backend directly (as
+    // bundle teardown does).
+    let backend = system
+        .backend_for_table("permission_group_principal")
+        .expect("principal backend");
+    valence::delete_record(
+        backend.as_ref(),
+        "permission_group_principal",
+        "permission_group:job_admins_two",
+        valence::use_!(r"**Test:** Delete the admin group's **principal row** for `resource_permissions_integration` so the suite can delete the group. CI and developers running the suite only."),
+    )
+    .await
+    .expect("delete admin group principal");
+    valence::read_cache::invalidate(
+        "permission_group_principal",
+        "permission_group:job_admins_two",
+    );
+    gauge::generated::PermissionGroup::delete_now(
+        "job_admins_two",
+        &system,
+        valence::use_!(r"**Test:** Delete the **admin group** for `resource_permissions_integration` so the suite can check its bundle admin row goes with it. CI and developers running the suite only."),
+    )
+    .await
+    .expect("delete admin group");
+
+    assert!(
+        gauge::generated::PermissionBundleAdmin::get(&owners, &system, valence::use_!(r"**Test:** Load the **bundle admin row** for `resource_permissions_integration` so the suite can check it was removed. CI and developers running the suite only."))
+            .await
+            .expect("get admin row")
+            .is_none(),
+        "deleting the admin group removes the bundle admin row"
+    );
+    assert_service_error(
+        &set_principal_role(
+            &user_valence(&system, "amy"),
+            JOB,
+            "weekly",
+            (PrincipalKind::User, "bob"),
+            Role::Run,
+        )
+        .await
+        .expect_err("a former admin member no longer edits the bundle"),
+        |e| matches!(e, service::GaugeServiceError::NotAuthorized { .. }),
     );
 }

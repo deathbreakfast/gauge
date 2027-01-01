@@ -64,7 +64,8 @@ pub async fn revoke_umbrella_grants(
     Ok(revoked)
 }
 
-async fn revoke_group_from_permission(
+/// Remove `group_id`'s grant of `permission_id`; `false` when it held none.
+pub(super) async fn revoke_group_from_permission(
     system: &valence::Valence,
     permission_id: &str,
     group_id: &str,
