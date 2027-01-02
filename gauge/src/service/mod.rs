@@ -41,6 +41,7 @@ mod group_membership_bulk;
 mod groups;
 pub(crate) mod helpers;
 mod holders;
+mod invites;
 mod membership;
 mod people;
 mod permissions;
@@ -74,6 +75,11 @@ pub use groups::{
 pub use holders::{
     count_effective_holders, list_effective_holders, list_group_access, list_permission_holders,
     MAX_HOLDER_COUNT_IDS,
+};
+pub use invites::{
+    add_group_owner_email_invite, claim_email_invites, grant_permission_to_email_invite,
+    list_permission_email_invites, register_invite_hook, remove_group_owner_email_invite,
+    revoke_permission_from_email_invite, EmailInviteRef, GaugeInviteHook, GAUGE_INVITE_GRANT_KIND,
 };
 pub use people::{
     list_group_members, list_people, principal_access, principal_access_self, PEOPLE_PAGE_SIZE,

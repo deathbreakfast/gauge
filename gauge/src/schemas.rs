@@ -53,6 +53,7 @@ pub fn ensure_inventory_linked() {
         std::any::type_name::<crate::generated::PermissionServiceUserPrincipal>(),
         std::any::type_name::<crate::generated::PermissionBroadPrincipal>(),
         std::any::type_name::<crate::generated::PermissionBundleAdmin>(),
+        std::any::type_name::<crate::generated::PermissionInvitePrincipal>(),
     );
 }
 

@@ -64,6 +64,9 @@ allow-git = [
     "https://github.com/unified-field-dev/chronon-valence-identity",
     "https://github.com/unified-field-dev/higgs",
     "https://github.com/unified-field-dev/lepton",
+    # Lepton resolves to its email-invite branch until that lands; drop this with the
+    # matching `[patch]` in Cargo.toml.
+    "https://github.com/deathbreakfast/lepton",
     "https://github.com/unified-field-dev/meson",
     "https://github.com/unified-field-dev/orbital",
     "https://github.com/unified-field-dev/photon",
